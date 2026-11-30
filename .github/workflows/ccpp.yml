@@ -212,7 +212,7 @@ jobs:
         fi
         ls -l packages
     - name: Archive production artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: packages-${{ matrix.distro }}-aarch64
         path: packages
@@ -229,49 +229,14 @@ jobs:
         tar -czf artifacts_${{ matrix.distro }}_aarch64.tgz artifacts/
     - name: Archive production artifacts2
       if: ${{ !matrix.package_only }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: artifacts-${{ matrix.distro }}-aarch64
         path: artifacts_${{ matrix.distro }}_aarch64.tgz
 
-  release_aarch64:
-    # Adds what build_aarch64 made to the release. On an x86 runner, not in the job that
-    # builds: the releaser action is a container that exists for amd64 only and cannot
-    # run on the arm64 runner.
-    needs: build_aarch64
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/download-artifact@v4
-      with:
-        pattern: packages-*-aarch64
-        path: packages
-        merge-multiple: true
-    - uses: actions/download-artifact@v4
-      with:
-        pattern: artifacts-*-aarch64
-        merge-multiple: true
-    - run: ls -l packages artifacts_*_aarch64.tgz
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'develop')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-          ./artifacts_*_aarch64.tgz
-        tag: develop
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'main')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-          ./artifacts_*_aarch64.tgz
-        tag: main
-
   merge_artifacts:
     runs-on: ubuntu-latest
-    # after the release job: it reads the artifacts that are merged, and deleted, here
-    needs: [build, build_arm, build_aarch64, release_aarch64]
+    needs: [build, build_arm, build_aarch64]
     steps:
     - name: Merge packages
       uses: actions/upload-artifact/merge@v7
@@ -292,6 +257,8 @@ jobs:
     # name. One job, after all the builds: each build job used to publish its own files,
     # and two of them moving the tag of the release at the same moment failed one of them
     # ("Reference cannot be updated"), in a run whose builds were all good.
+    # On an x86 runner: the releaser action is a container that exists for amd64 only, so
+    # the jobs on the arm64 runner could not publish their own in any case.
     if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
     needs: merge_artifacts
     runs-on: ubuntu-latest
