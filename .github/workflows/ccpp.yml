@@ -36,20 +36,6 @@ jobs:
       with:
         name: packages-${{ matrix.distro }}
         path: packages
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'develop')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-        tag: develop
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'main')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-        tag: main
     - name: cmake2
       run: cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX=artifacts -DINSTALL_COMPLETION=off .
     - name: make2
@@ -65,20 +51,6 @@ jobs:
       with:
         name: artifacts-${{ matrix.distro }}
         path: artifacts_${{ matrix.distro }}.tgz
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'develop')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./artifacts_${{ matrix.distro }}.tgz
-        tag: develop
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'main')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./artifacts_${{ matrix.distro }}.tgz
-        tag: main
     - name: make python_pub_sub example
       run: |
         cd example/python/pub_sub
@@ -161,20 +133,6 @@ jobs:
       with:
         name: packages-${{ matrix.distro }}-${{ matrix.arch }}
         path: packages
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'develop')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-        tag: develop
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'main')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-        tag: main
     - uses: uraimo/run-on-arch-action@master
       name: Run commands2
       id: runcmd2
@@ -208,20 +166,6 @@ jobs:
       with:
         name: artifacts-${{ matrix.distro }}-${{ matrix.arch }}
         path: artifacts_${{ matrix.distro }}_${{ matrix.arch }}.tgz
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'develop')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./artifacts_${{ matrix.distro }}_${{ matrix.arch }}.tgz
-        tag: develop
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: contains(github.ref, 'main')
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./artifacts_${{ matrix.distro }}_${{ matrix.arch }}.tgz
-        tag: main
 
   merge_artifacts:
     runs-on: ubuntu-latest
@@ -240,6 +184,49 @@ jobs:
         name: artifacts
         pattern: artifacts-*
 
+
+  release:
+    # The packages and programs of a push to develop or main go to the release of that
+    # name. One job, after all the builds: each build job used to publish its own files,
+    # and two of them moving the tag of the release at the same moment failed one of them
+    # ("Reference cannot be updated"), in a run whose builds were all good.
+    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    needs: merge_artifacts
+    runs-on: ubuntu-latest
+    steps:
+    - name: is this still the newest commit of the branch
+      # Runs of pushes shortly after each other finish in any order. An older one
+      # publishes nothing: its files would replace those of the newer.
+      id: newest
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        head=$(gh api "repos/${{ github.repository }}/commits/${{ github.ref_name }}" --jq .sha)
+        echo "${{ github.ref_name }} is at $head, this run is of ${{ github.sha }}"
+        if [ "$head" = "${{ github.sha }}" ]; then
+          echo "newest=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "not published: the run of $head does that"
+        fi
+    - uses: actions/download-artifact@v4
+      if: steps.newest.outputs.newest == 'true'
+      with:
+        name: packages
+        path: packages
+    - uses: actions/download-artifact@v4
+      if: steps.newest.outputs.newest == 'true'
+      with:
+        name: artifacts
+    - run: ls -l packages artifacts_*.tgz
+      if: steps.newest.outputs.newest == 'true'
+    - uses: pyTooling/Actions/releaser@v6.7.0
+      if: steps.newest.outputs.newest == 'true'
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+        files: |
+          ./packages/*
+          ./artifacts_*.tgz
+        tag: ${{ github.ref_name }}
 
   test:
     timeout-minutes: 10
