@@ -32,7 +32,7 @@ jobs:
       if: ${{ !(matrix.distro == 'ubuntu-22.04') }}
       run: for f in packages/*.deb; do mv $f ${f%.deb}_${{ matrix.distro }}.deb; done
     - name: Archive production artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: packages-${{ matrix.distro }}
         path: packages
@@ -47,7 +47,7 @@ jobs:
     - name: archive
       run: tar -czf artifacts_${{ matrix.distro }}.tgz artifacts/ 
     - name: Archive production artifacts2
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: artifacts-${{ matrix.distro }}
         path: artifacts_${{ matrix.distro }}.tgz
@@ -129,7 +129,7 @@ jobs:
       if: ${{ matrix.distro == 'ubuntu20.04' }}
       run: for f in packages/*.deb; do mv $f ${f%.deb}_ubuntu-20.04.deb; done
     - name: Archive production artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: packages-${{ matrix.distro }}-${{ matrix.arch }}
         path: packages
@@ -162,7 +162,7 @@ jobs:
     - name: archive2
       run: tar -czf artifacts_${{ matrix.distro }}_${{ matrix.arch }}.tgz artifacts/ 
     - name: Archive production artifacts2
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: artifacts-${{ matrix.distro }}-${{ matrix.arch }}
         path: artifacts_${{ matrix.distro }}_${{ matrix.arch }}.tgz
@@ -172,13 +172,13 @@ jobs:
     needs: [build, build_arm]
     steps:
     - name: Merge packages
-      uses: actions/upload-artifact/merge@v4
+      uses: actions/upload-artifact/merge@v7
       with:
         delete-merged: true
         name: packages
         pattern: packages-*
     - name: Merge artifacts
-      uses: actions/upload-artifact/merge@v4
+      uses: actions/upload-artifact/merge@v7
       with:
         delete-merged: true
         name: artifacts
@@ -208,12 +208,12 @@ jobs:
         else
           echo "not published: the run of $head does that"
         fi
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       if: steps.newest.outputs.newest == 'true'
       with:
         name: packages
         path: packages
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       if: steps.newest.outputs.newest == 'true'
       with:
         name: artifacts
@@ -239,7 +239,7 @@ jobs:
         distro: [ubuntu-22.04]
 
     steps:
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: artifacts
     - name: test
