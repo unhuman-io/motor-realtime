@@ -9,6 +9,7 @@
 #include "rt_version.h"
 #include "CLI11.hpp"
 #include <queue>
+#include <random>
 #include <signal.h>
 #include <string>
 #include <sstream>
@@ -192,10 +193,83 @@ struct TrajectoryOptions {
     double duration_s = 0;   // 0: until interrupted
     bool fifo = false;
     int cpu = -1;
+    // random: noise between two frequencies, see trajectory_prepare()
+    std::vector<double> band_hz = {1, 10};
+    uint32_t seed = 1;
+    std::vector<double> noise_w, noise_phase;   // rad/s and rad of each sine
+    double noise_scale = 0;
+    double noise_period_s = 0, noise_peak_velocity = 0;
 };
 
+static constexpr double noise_fade_in_s = .5;
+
+// Sum of the sines of the noise at t_s, before the scale and the fade in
+static void noise_sum(const TrajectoryOptions& opts, double t_s, double& position, double& velocity) {
+    position = 0;
+    velocity = 0;
+    for (size_t i = 0; i < opts.noise_w.size(); i++) {
+        const double phase = opts.noise_w[i] * t_s + opts.noise_phase[i];
+        position += std::sin(phase);
+        velocity += opts.noise_w[i] * std::cos(phase);
+    }
+}
+
+// The random wave is noise with a flat spectrum from band_hz[0] to band_hz[1] and
+// nothing outside: a sum of sines of the same size with random phases (from the seed),
+// at multiples of 1/period in the band. So it repeats after the period, which makes it
+// possible to find its largest value: it is scaled for that to be the amplitude. Being
+// sines, the velocity that goes with the position is exact.
+// Throws if the band does not work out.
+void trajectory_prepare(TrajectoryOptions& opts) {
+    if (opts.wave != TuningMode::RANDOM) {
+        return;
+    }
+    const double low = opts.band_hz[0], high = opts.band_hz[1];
+    if (!(low > 0 && high >= low)) {
+        throw std::runtime_error("trajectory --band: needs 0 < LOW <= HIGH");
+    }
+    if (high > opts.frequency_hz / 2) {
+        throw std::runtime_error("trajectory --band: HIGH is more than half the frequency of the commands");
+    }
+    // 10 s, or longer for there to be a few lines in a narrow or low band
+    double period = std::max(10., 1 / low);
+    if (high > low) {
+        period = std::max(period, std::min(8 / (high - low), 1000.));
+    }
+    long k_low = std::lround(std::ceil(low * period - 1e-9)), k_high = std::lround(std::floor(high * period + 1e-9));
+    k_low = std::max(k_low, 1L);
+    if (k_high < k_low) {
+        k_high = k_low;
+    }
+    // what a cycle of the thread has time for
+    const long max_lines = 256;
+    const long lines = std::min(k_high - k_low + 1, max_lines);
+    std::mt19937 generator(opts.seed);
+    std::uniform_real_distribution<double> uniform(0, 2 * M_PI);
+    opts.noise_w.clear();
+    opts.noise_phase.clear();
+    for (long i = 0; i < lines; i++) {
+        // spread over the band if not every multiple is used
+        const long k = lines == 1 ? k_low : k_low + std::lround(static_cast<double>(i) * (k_high - k_low) / (lines - 1));
+        opts.noise_w.push_back(2 * M_PI * k / period);
+        opts.noise_phase.push_back(uniform(generator));
+    }
+    opts.noise_period_s = period;
+    // the largest value in a period
+    const double dt = 1 / (20 * opts.noise_w.back() / (2 * M_PI));
+    double peak = 0, peak_velocity = 0;
+    for (double t = 0; t < period; t += dt) {
+        double position, velocity;
+        noise_sum(opts, t, position, velocity);
+        peak = std::max(peak, std::fabs(position));
+        peak_velocity = std::max(peak_velocity, std::fabs(velocity));
+    }
+    opts.noise_scale = opts.amplitude / peak;
+    opts.noise_peak_velocity = opts.noise_scale * peak_velocity;
+}
+
 // The trajectory at time t_s from its start: position about 0, and its derivative.
-// All but the square wave start at 0.
+// All but the square wave start at 0. For the random wave after trajectory_prepare().
 void trajectory_point(const TrajectoryOptions& opts, double t_s, double& position, double& velocity) {
     const double a = opts.amplitude;
     const double f = opts.wave_frequency_hz;
@@ -228,6 +302,19 @@ void trajectory_point(const TrajectoryOptions& opts, double t_s, double& positio
             double phase = M_PI * f * t_s * t_s;
             position = a * std::sin(phase);
             velocity = a * 2 * M_PI * f * t_s * std::cos(phase);
+            break;
+        }
+        case TuningMode::RANDOM: {
+            noise_sum(opts, t_s, position, velocity);
+            position *= opts.noise_scale;
+            velocity *= opts.noise_scale;
+            if (t_s < noise_fade_in_s) {
+                // from 0 without a step: the noise is somewhere else at its start
+                const double x = M_PI * t_s / noise_fade_in_s;
+                const double fade = .5 * (1 - std::cos(x));
+                velocity = fade * velocity + .5 * std::sin(x) * M_PI / noise_fade_in_s * position;
+                position *= fade;
+            }
             break;
         }
     }
@@ -479,7 +566,7 @@ int _main(int argc, char** argv) {
     TrajectoryOptions trajectory_opts;
     decltype(command.mode_desired) trajectory_mode = ModeDesired::POSITION;
     std::vector<std::pair<std::string, TuningMode>> trajectory_wave_map{
-        {"sine", TuningMode::SINE}, {"square", TuningMode::SQUARE}, {"triangle", TuningMode::TRIANGLE}, {"chirp", TuningMode::CHIRP}};
+        {"sine", TuningMode::SINE}, {"square", TuningMode::SQUARE}, {"triangle", TuningMode::TRIANGLE}, {"chirp", TuningMode::CHIRP}, {"random", TuningMode::RANDOM}};
     auto trajectory = app.add_subcommand("trajectory", "Send a trajectory generated on this host: commands with its position and velocity, at a fixed frequency until interrupted");
     trajectory->footer(
         "The position is relative to where each motor is at the start, unless --absolute. "
@@ -487,12 +574,16 @@ int _main(int argc, char** argv) {
         "are sent by a MotorThread, which also reads a status from each motor in every "
         "cycle: a following read prints those. The other "
         "fields of the commands, and the mode if --mode is not given, are those of set if "
-        "it is also given, which then doesn't send a command of its own.");
+        "it is also given, which then doesn't send a command of its own. The random wave "
+        "is noise with a flat spectrum in --band and nothing outside it, that stays "
+        "within the amplitude and repeats after 10 s or more. It fades in over half a second.");
     trajectory->add_option("--frequency", trajectory_opts.frequency_hz, "Commands per second")->check(CLI::Range(0.1, 100000.))->capture_default_str();
     auto trajectory_mode_option = trajectory->add_option("--mode", trajectory_mode, "Mode desired")->transform(CLI::CheckedTransformer(mode_map, CLI::ignore_case))->default_str("position");
     trajectory->add_option("--wave", trajectory_opts.wave, "Trajectory shape")->transform(CLI::CheckedTransformer(trajectory_wave_map, CLI::ignore_case))->default_str("sine");
-    trajectory->add_option("--amplitude", trajectory_opts.amplitude, "Amplitude (rad)")->required();
+    trajectory->add_option("--amplitude", trajectory_opts.amplitude, "Amplitude (rad), for random the largest position")->required();
     trajectory->add_option("--wave-frequency", trajectory_opts.wave_frequency_hz, "Frequency of the wave in hz, or hz/s for chirp")->check(CLI::NonNegativeNumber)->capture_default_str();
+    trajectory->add_option("--band", trajectory_opts.band_hz, "Frequency range of the random wave in hz")->type_name("LOW HIGH")->expected(2)->capture_default_str();
+    trajectory->add_option("--seed", trajectory_opts.seed, "Another seed is another random wave")->capture_default_str();
     trajectory->add_option("--bias", trajectory_opts.bias, "Position offset (rad)")->capture_default_str();
     trajectory->add_flag("--absolute", trajectory_opts.absolute, "Positions are not relative to the position at the start");
     trajectory->add_option("--duration", trajectory_opts.duration_s, "Stop after this many seconds")->check(CLI::NonNegativeNumber);
@@ -994,6 +1085,12 @@ int _main(int argc, char** argv) {
         if (*trajectory_mode_option || !*set || command.mode_desired == ModeDesired::OPEN) {
             command.mode_desired = trajectory_mode;
         }
+        try {
+            trajectory_prepare(trajectory_opts);
+        } catch (const std::runtime_error& e) {
+            std::cerr << e.what() << std::endl;
+            return 1;
+        }
         std::vector<double> offsets(motors.size(), 0);
         if (!trajectory_opts.absolute) {
             auto statuses = m.read();
@@ -1009,9 +1106,14 @@ int _main(int argc, char** argv) {
                     wave_name = w.first;
                 }
             }
-            std::cout << ANSI_BOLD << "Trajectory: " << ANSI_RESET << wave_name << ", amplitude " << trajectory_opts.amplitude
-                      << ", " << trajectory_opts.wave_frequency_hz << (trajectory_opts.wave == TuningMode::CHIRP ? " hz/s" : " hz")
-                      << ", mode " << MotorManager::mode_map.at(static_cast<ModeDesired>(command.mode_desired))
+            std::cout << ANSI_BOLD << "Trajectory: " << ANSI_RESET << wave_name << ", amplitude " << trajectory_opts.amplitude << ", ";
+            if (trajectory_opts.wave == TuningMode::RANDOM) {
+                std::cout << trajectory_opts.band_hz[0] << " to " << trajectory_opts.band_hz[1] << " hz in " << trajectory_opts.noise_w.size()
+                          << " sines, velocity up to " << trajectory_opts.noise_peak_velocity << ", repeats after " << trajectory_opts.noise_period_s << " s";
+            } else {
+                std::cout << trajectory_opts.wave_frequency_hz << (trajectory_opts.wave == TuningMode::CHIRP ? " hz/s" : " hz");
+            }
+            std::cout << ", mode " << MotorManager::mode_map.at(static_cast<ModeDesired>(command.mode_desired))
                       << ", commands at " << trajectory_opts.frequency_hz << " hz, about position:";
             for (int i = 0; i < motors.size(); i++) {
                 std::cout << " " << trajectory_opts.bias + offsets[i];

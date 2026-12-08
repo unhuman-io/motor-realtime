@@ -74,10 +74,10 @@ _motor_util_completion()
                 --frequency) return 0 ;;
                 --interface) words=$(ls /sys/class/net | grep can) ;;
             esac ;;
-        trajectory) words="--frequency --mode --wave --amplitude --wave-frequency --bias --absolute --duration --fifo --cpu read -h --help";
+        trajectory) words="--frequency --mode --wave --amplitude --wave-frequency --band --seed --bias --absolute --duration --fifo --cpu read -h --help";
             case $last in
-                --frequency|--amplitude|--wave-frequency|--bias|--duration|--cpu) return 0 ;;
-                --wave) words="sine square triangle chirp" ;;
+                --frequency|--amplitude|--wave-frequency|--band|--seed|--bias|--duration|--cpu) return 0 ;;
+                --wave) words="sine square triangle chirp random" ;;
                 --mode) words="position velocity state impedance joint_position admittance" ;;
             esac ;;
         gdbserver) words="--port --verbose -h --help";

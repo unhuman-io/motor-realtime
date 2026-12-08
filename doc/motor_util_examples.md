@@ -148,6 +148,8 @@ $ # 1 rad, 2 Hz sine wave in position mode, commands at 1000 Hz
 $ motor_util trajectory --amplitude 1 --wave-frequency 2 --frequency 1000
 $ # log the statuses the thread reads while it runs, for 10 seconds
 $ motor_util trajectory --amplitude 1 --duration 10 read --csv > data.csv
+$ # noise with a flat spectrum from 1 to 50 Hz that stays within 0.2 rad
+$ motor_util trajectory --amplitude .2 --wave random --band 1 50
 $ # other modes and command fields come from set, which doesn't send by itself here
 $ motor_util set state --kp 10 --kd .1 trajectory --amplitude 1 --wave triangle
 ```
