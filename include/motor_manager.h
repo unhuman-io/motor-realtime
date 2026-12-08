@@ -71,6 +71,13 @@ class MotorManager {
     int multipoll(uint32_t timeout_ns = 0);
     void lock();
     void check_messages_version(Motor::MessagesCheck check_messages_version) { check_messages_version_ = check_messages_version; }
+    // false: get_motors_can(), get_motors_by_eth_l2() and get_motors_by_ip() open the
+    // motors that are given by address without asking them who they are, which saves the
+    // requests and the waiting for their answers. Those motors have no name, versions or
+    // serial number (Motor::identified()), their messages version is not checked, and
+    // one that is not there is not found to be missing. Where the motors have to be
+    // found first (an interface without an address) they are asked as before.
+    void set_identify(bool identify = true) { identify_ = identify; }
 
     void set_auto_count(bool on = true) { auto_count_ = on; }
     uint32_t get_auto_count() const { return count_; }
@@ -127,6 +134,7 @@ class MotorManager {
     uint32_t count_ = 0;
     bool auto_count_ = false;
     bool reconnect_ = false;
+    bool identify_ = true;
     FrequencyLimiter reconnect_rate_ = std::chrono::milliseconds(100);
     std::vector<pollfd> pollfds_;
     std::vector<pollfd> pollfds_waiting_;   // multipoll: those not ready yet

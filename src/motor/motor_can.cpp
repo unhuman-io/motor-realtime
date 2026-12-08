@@ -304,7 +304,7 @@ static bool read_enum(const std::string& ifname, uint32_t devnum,
     return result;
 }
 
-MotorCAN::MotorCAN(std::string address) {
+MotorCAN::MotorCAN(std::string address, bool identify) {
     int n = address.find(":");
     if (n == std::string::npos) {
         throw RuntimeException("Error parsing address " + address + ": missing ':'");
@@ -336,7 +336,10 @@ MotorCAN::MotorCAN(std::string address) {
     // The description is the node's enum reply: nothing is asked through the
     // text api, which a node may not have. Earlier firmware has it only there.
     EnumResponse enum_response;
-    if (read_enum(dev_path_, devnum_, timeout_ms_, enum_response)) {
+    if (!identify) {
+        identified_ = false;
+        name_ = address;
+    } else if (read_enum(dev_path_, devnum_, timeout_ms_, enum_response)) {
         parse_enum(enum_response);
     } else {
         messages_version_ = operator[]("messages_version").get();

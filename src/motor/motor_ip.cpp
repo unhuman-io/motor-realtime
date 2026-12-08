@@ -333,8 +333,16 @@ MotorIP::~MotorIP() {
     ::close(fd_);
 }
 
-bool MotorIP::connect() {
+bool MotorIP::connect(bool identify) {
     fd_flags_ = fcntl(fd_, F_GETFL);
+    if (!identify) {
+        identified_ = false;
+        name_ = ip() + ":" + std::to_string(port());
+        dev_path_ = hostname_;
+        base_path_ = addrstr_;
+        devnum_ = port();
+        return true;
+    }
     messages_version_ = operator[]("messages_version").get();
     if (messages_version_ == "") {
         return false;

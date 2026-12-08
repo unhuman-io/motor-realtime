@@ -633,7 +633,7 @@ class L2File : public TextFile {
     std::string lock_file_;
 };
 
-MotorEthL2::MotorEthL2(std::string address) {
+MotorEthL2::MotorEthL2(std::string address, bool identify) {
     std::string interface;
     std::string mac;
     if (int n = address.rfind("-"); n == std::string::npos) {
@@ -671,14 +671,19 @@ MotorEthL2::MotorEthL2(std::string address) {
 
     motor_txt_ = std::move(std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE)));
 
-    messages_version_ = operator[]("messages_version").get();
-    name_ = operator[]("name").get();
-    version_ = operator[]("version").get();
-    board_name_ = operator[]("board_name").get();
-    board_rev_ = operator[]("board_rev").get();
-    board_num_ = operator[]("board_num").get();
-    config_ = operator[]("config").get();
-    serial_number_ = operator[]("serial").get();
+    if (identify) {
+        messages_version_ = operator[]("messages_version").get();
+        name_ = operator[]("name").get();
+        version_ = operator[]("version").get();
+        board_name_ = operator[]("board_name").get();
+        board_rev_ = operator[]("board_rev").get();
+        board_num_ = operator[]("board_num").get();
+        config_ = operator[]("config").get();
+        serial_number_ = operator[]("serial").get();
+    } else {
+        identified_ = false;
+        name_ = mac;
+    }
     connected_ = true;
 }
 

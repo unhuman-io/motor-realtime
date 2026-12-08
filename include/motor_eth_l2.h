@@ -12,7 +12,10 @@ class L2File;
 
 class MotorEthL2 : public Motor {
  public:
-    MotorEthL2(std::string address);
+    // identify: ask the node who it is. Without, and with the interface in the address,
+    // nothing is sent to the node here and its description is empty but for the address,
+    // see Motor::identified(). It then counts as connected whether it is there or not.
+    MotorEthL2(std::string address, bool identify = true);
     virtual ~MotorEthL2();
     void open();
     bool connected() const { return connected_; }
