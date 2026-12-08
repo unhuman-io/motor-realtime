@@ -143,6 +143,10 @@ position and the velocity of the trajectory at a fixed frequency, from a realtim
 thread (`MotorThread`), until ctrl-c or `--duration`. The position is relative to 
 where each motor is at the start unless `--absolute` is given, and the last command 
 is to stay in place with zero velocity.
+The thread asks for realtime scheduling and locks its memory, which a user may only 
+do through the capabilities that the package sets on the installed `motor_util` 
+(`make setcap` for one in a build directory). Without them it says so and runs with 
+ordinary scheduling.
 ```console
 $ # 1 rad, 2 Hz sine wave in position mode, commands at 1000 Hz
 $ motor_util trajectory --amplitude 1 --wave-frequency 2 --frequency 1000
