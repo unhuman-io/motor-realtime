@@ -12,9 +12,11 @@ void MotorThread::init() {
     if (motor_manager_.size() > MAX_MOTORS) {
         throw RuntimeException("MotorThread: " + std::to_string(motor_manager_.size()) + " motors, MAX_MOTORS is " + std::to_string(MAX_MOTORS));
     }
-    std::cout << "Connecting to motors:" << std::endl;
-    for (auto m : motor_manager_.motors()) {
-        std::cout << m->name() << std::endl;
+    if (verbose_) {
+        std::cout << "Connecting to motors:" << std::endl;
+        for (auto m : motor_manager_.motors()) {
+            std::cout << m->name() << std::endl;
+        }
     }
     post_init();
     for (int i = 0; i < motor_manager_.size(); i++) {

@@ -30,6 +30,11 @@ $(motor_util set position_tuning -h)
 $(motor_util set stepper_tuning -h)
 \`\`\`
 
+## trajectory subcommand
+\`\`\`
+$(motor_util trajectory -h)
+\`\`\`
+
 ## read subcommand
 \`\`\`
 $(motor_util read -h)
