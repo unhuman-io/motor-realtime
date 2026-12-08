@@ -477,8 +477,7 @@ int _main(int argc, char** argv) {
     auto voltage_mode = set->add_subcommand("voltage", "Voltage mode")->final_callback([&]() { command.mode_desired = ModeDesired::VOLTAGE; });
     voltage_mode->add_option("--voltage", command.voltage.voltage_desired, "Vq voltage desired");
     TrajectoryOptions trajectory_opts;
-    auto trajectory_mode = command.mode_desired;
-    trajectory_mode = ModeDesired::POSITION;
+    decltype(command.mode_desired) trajectory_mode = ModeDesired::POSITION;
     std::vector<std::pair<std::string, TuningMode>> trajectory_wave_map{
         {"sine", TuningMode::SINE}, {"square", TuningMode::SQUARE}, {"triangle", TuningMode::TRIANGLE}, {"chirp", TuningMode::CHIRP}};
     auto trajectory = app.add_subcommand("trajectory", "Send a trajectory generated on this host: commands with its position and velocity, at a fixed frequency until interrupted");
