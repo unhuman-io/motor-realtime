@@ -21,6 +21,8 @@
 
 #include "poll.h"
 #include <chrono>
+#include <fcntl.h>
+#include <sys/file.h>
 
 namespace obot {
 
@@ -276,10 +278,76 @@ class CANFile : public TextFile {
     std::string lock_file_;
 };
 
+// The file of a lock between programs, see MotorCAN::set_lock_requests(). -1, and a
+// line on stderr, if there is no having it: the requests then go out as without it.
+static int open_lock_file(const std::string& name) {
+    const std::string path = "/tmp/obot." + name + ".lock";
+    // Without O_CREAT first: in /tmp the kernel refuses that for the file of another
+    // user (fs.protected_regular), also when the file lets everyone in.
+    int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        fd = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+        if (fd >= 0) {
+            // for every user, whatever the umask of the one that made it
+            (void)!::fchmod(fd, 0666);
+        }
+    }
+    if (fd < 0) {
+        std::cerr << "No lock for CAN requests, " << path << ": " << strerror(errno) << std::endl;
+    }
+    return fd;
+}
+
+// The lock for as long as this lives; none with fd -1. flock, so it is between any two
+// descriptors, those of one program too, and gone with a program that ends.
+class RequestLock {
+ public:
+    explicit RequestLock(int fd) :
+        fd_(fd) {
+        while (fd_ >= 0 && ::flock(fd_, LOCK_EX) < 0) {
+            if (errno != EINTR) {
+                fd_ = -1;
+            }
+        }
+    }
+    ~RequestLock() {
+        if (fd_ >= 0) {
+            ::flock(fd_, LOCK_UN);
+        }
+    }
+    RequestLock(const RequestLock&) = delete;
+    RequestLock& operator=(const RequestLock&) = delete;
+    bool locked() const { return fd_ >= 0; }
+
+ private:
+    int fd_;
+};
+
+// The file and the lock of an enumeration, for as long as this lives. One for all
+// the interfaces: a program can ask on all of them at once ("any").
+class EnumLock {
+ public:
+    EnumLock() :
+        fd_(MotorCAN::get_lock_requests() ? open_lock_file("can.enum") : -1),
+        lock_(fd_) {}
+    ~EnumLock() {
+        if (fd_ >= 0) {
+            // which lets go of the lock as well
+            ::close(fd_);
+        }
+    }
+
+ private:
+    int fd_;
+    RequestLock lock_;
+};
+
 // A node's reply to an enum request that goes to it alone. false without a
 // reply, and with the empty reply of firmware from before EnumResponse.
 static bool read_enum(const std::string& ifname, uint32_t devnum,
                       int timeout_ms, EnumResponse& response) {
+    // the reply has the id of the request
+    const EnumLock lock;
     int fd = MotorCAN::open_socket(ifname);
     struct can_filter rfilter[1];
     rfilter[0].can_id = 0xf << 7 | devnum;
@@ -324,6 +392,9 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
         }
     }
     open();
+    if (lock_requests_) {
+        fd_status_lock_ = open_lock_file(dev_path_ + ":" + std::to_string(devnum_) + ".status");
+    }
     struct can_filter rfilter[1];
     rfilter[0].can_id = 3 << 7 | devnum_;
     rfilter[0].can_mask = 0x7FF | CAN_EFF_FLAG | CAN_RTR_FLAG;
@@ -360,7 +431,14 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
 #endif
 }
 
+MotorCAN::~MotorCAN() {
+    if (fd_status_lock_ >= 0) {
+        ::close(fd_status_lock_);
+    }
+}
+
 uint32_t MotorCAN::timeout_ms_ = 10;
+bool MotorCAN::lock_requests_ = false;
 void MotorCAN::set_timeout_ms(int timeout_ms) {
     timeout_ms_ = timeout_ms;
     static_cast<CANFile*>(motor_txt_.get())->timeout_ms_ = timeout_ms;
@@ -408,6 +486,27 @@ int MotorCAN::open_socket(std::string if_name) {
 
 ssize_t MotorCAN::read() {
     int current_timeout = 0;
+    // A request and the wait for its answer, one program at a time: see
+    // set_lock_requests(). Not for a read that does not wait, which would have to keep
+    // the lock until the next one.
+    const bool exchange = send_read_request_ && !cmd_status_req_ && !nonblock_;
+    const RequestLock lock(exchange ? fd_status_lock_ : -1);
+    if (lock.locked()) {
+        // What is here already are the requests of the programs that had their turn
+        // and the answers to them, which this socket was given too. Without them the
+        // status that the wait below ends with is the answer to this request, and the
+        // node has nothing left to send when the next program asks.
+        struct canfd_frame frame;
+        pollfd tmp = {};
+        tmp.fd = fd_;
+        tmp.events = POLLIN;
+        while (::poll(&tmp, 1, 0) > 0 && ::read(fd_, &frame, sizeof(struct canfd_frame)) > 0) {
+            if (frame.can_id == ((3 << 7) | devnum_) && frame.len > 0) {
+                // a status all the same, if there is no answer
+                std::memcpy(&status_, frame.data, std::min((size_t)frame.len, sizeof(status_)));
+            }
+        }
+    }
     if (send_read_request_ && !cmd_status_req_) {
         struct canfd_frame frame = {
             .can_id = (3 << 7) | devnum_,
@@ -525,6 +624,8 @@ static std::vector<std::string> get_can_interfaces() {
 }
 
 std::vector<std::string> MotorCAN::enumerate_can_devices(std::string interface) {
+    // The replies are of the ids that a program asks single nodes with, see read_enum()
+    const EnumLock lock;
     std::vector<std::string> devices;
     std::vector<std::string> interfaces;
     if (interface == "any") {

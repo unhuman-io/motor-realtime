@@ -109,6 +109,17 @@ fast as the answers come.
 With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 
 them, or every few to come near `--frequency`.
 
+### More than one program on a CAN node
+A node answers a request for its status with a frame of the same CAN id as the 
+request. If two programs ask one node at the same time, a request can go out while 
+the node sends an answer: the two frames destroy each other and are sent again, and 
+a node that this happens to often enough leaves the bus until it is reset. 
+`motor_util` therefore takes turns with other programs, by a lock on a file in `/tmp` 
+for each request and the wait for its answer (also when it looks for the nodes). 
+That costs a read about 5 us. `--no-can-lock` leaves it out. A program that uses the 
+library gets the lock with `MotorCAN::set_lock_requests(true)`, and it only helps 
+between programs that all have it.
+
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
 - --frequency FLOAT           Read frequency in Hz

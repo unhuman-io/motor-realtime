@@ -743,6 +743,8 @@ int _main(int argc, char** argv) {
     auto run_stats_option = app.add_option("--run-stats", run_stats, "Check firmware run timing")->type_name("NUM_SAMPLES")->expected(0, 1)->capture_default_str();
     auto set_timeout_option = app.add_option("--set-timeout", timeout_ms, "Set timeout in ms")->expected(0, 1)->capture_default_str();
     auto can_option = app.add_option("-f,--can", can_devs, "Connect to CAN_DEVS(S)")->type_name("CAN_DEV")->expected(0, -1)->capture_default_str();
+    bool no_can_lock = false;
+    app.add_flag("--no-can-lock", no_can_lock, "Don't wait for other programs that ask the same CAN node: saves a read a few system calls, and two programs on one node can then take it off the bus")->needs(can_option);
     app.add_flag("--print-raw-packet", print_raw_packet, "Print raw packet only. Doesn't connect to motors");
     app.add_flag("--parse-raw-packet", parse_raw_packet, "Parse raw packet only from stdin. Doesn't connect to motors")->needs(ip_option);
     CLI11_PARSE(app, argc, argv);
@@ -921,6 +923,7 @@ int _main(int argc, char** argv) {
     if (*can_option) {
         // enumerate_can_devices() and the identity queries in MotorCAN's constructor run
         // before there are any motors to apply --set-timeout to, so set the default here.
+        MotorCAN::set_lock_requests(!no_can_lock);
         if (*set_timeout_option) {
             MotorCAN::set_default_timeout_ms(timeout_ms);
         }
