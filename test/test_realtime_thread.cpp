@@ -7,6 +7,8 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 using namespace obot;
@@ -67,6 +69,46 @@ int main() {
         // (the thread object has to outlive its update)
         sleep_ms(150);
         assert(finished);
+    }
+
+    // An exception out of update(), with set_keep_exception(): the thread ends, the
+    // program does not, and the exception is there to be thrown again. The thread can be
+    // started again after it.
+    {
+        std::atomic<int> cycles{0};
+        std::atomic<bool> fail{true};
+        RealtimeThread thread(1000, [&] {
+            if (++cycles == 5 && fail) {
+                throw std::runtime_error("cycle 5");
+            }
+        });
+        thread.set_keep_exception();
+        thread.rethrow_exception();   // nothing to throw
+        thread.run();
+        for (int i = 0; i < 200 && !thread.failed(); i++) {
+            sleep_ms(10);
+        }
+        assert(thread.failed());
+        assert(cycles == 5);
+        std::string what;
+        try {
+            thread.rethrow_exception();
+        } catch (const std::runtime_error& e) {
+            what = e.what();
+        }
+        assert(what == "cycle 5");
+        thread.done();
+        assert(thread.failed());
+
+        fail = false;
+        cycles = 0;
+        thread.run();
+        assert(!thread.failed());
+        sleep_ms(50);
+        thread.done();
+        assert(!thread.failed());
+        assert(cycles > 20);
+        thread.rethrow_exception();
     }
 
     // NORMAL: plain sleeping until each period, nothing to set up that could fail.

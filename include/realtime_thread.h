@@ -4,6 +4,7 @@
 #include <chrono>
 #include <functional>
 #include <atomic>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,10 @@ class RealtimeThread {
     // FIFO and NORMAL: run on this CPU only; -1 (the default) for any.
     void set_cpu(int cpu) { cpu_ = cpu; }
     void set_lock_memory(bool lock_memory) { lock_memory_ = lock_memory; }
+    // An exception out of update() ends the thread, and as in any thread that ends the
+    // program. With this the thread ends alone and keeps the exception: failed() then
+    // tells, and rethrow_exception() throws it in the thread that asks.
+    void set_keep_exception(bool keep_exception = true) { keep_exception_ = keep_exception; }
 
     // Starts the thread and returns when it has set itself up.
     void run();
@@ -68,6 +73,14 @@ class RealtimeThread {
     uint32_t jitter_errors() const { return jitter_error_.load(); }
     // FIFO and NORMAL: periods skipped because a cycle ran past its period.
     uint32_t overruns() const { return overruns_.load(); }
+    // With set_keep_exception(): whether the thread has ended with an exception.
+    bool failed() const { return failed_.load(); }
+    // Throws that exception, if there is one.
+    void rethrow_exception() const {
+        if (failed_.load()) {
+            std::rethrow_exception(exception_);
+        }
+    }
 
  protected:
     virtual void update() { update_fun_(); }
@@ -83,6 +96,7 @@ class RealtimeThread {
     void setup();
     void run_deadline(bool deadline_permissions);
     void run_periodic();
+    void run_loop();
     std::thread* thread_ = nullptr;
     uint32_t period_ns_;
     int32_t max_jitter_ns_;
@@ -98,6 +112,9 @@ class RealtimeThread {
     int cpu_ = -1;
     bool lock_memory_ = true;
     bool deadline_permissions_ = false;
+    bool keep_exception_ = false;
+    std::atomic<bool> failed_{false};
+    std::exception_ptr exception_;
     bool debug_;
 };
 

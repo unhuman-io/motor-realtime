@@ -80,6 +80,8 @@ void RealtimeThread::run() {
     exit_ = std::promise<void>();
     started_ = std::promise<void>();
     setup_errors_.clear();
+    failed_ = false;
+    exception_ = nullptr;
     thread_ = new std::thread([this] { thread_main(); });
     started_.get_future().wait();
 }
@@ -164,13 +166,27 @@ void RealtimeThread::thread_main() {
     //printf("realtime thread started period_ns = %d, [%ld]\n", period_ns_, gettid());
     setup();
     started_.set_value();
+    if (keep_exception_) {
+        try {
+            run_loop();
+        } catch (...) {
+            exception_ = std::current_exception();
+            failed_ = true;
+        }
+    } else {
+        // not caught: what ends the program then shows where it was thrown
+        run_loop();
+    }
+    exit_.set_value();
+    //printf("realtime thread finish [%ld]\n", gettid());
+}
+
+void RealtimeThread::run_loop() {
     if (scheduler_ == DEADLINE) {
         run_deadline(deadline_permissions_);
     } else {
         run_periodic();
     }
-    exit_.set_value();
-    //printf("realtime thread finish [%ld]\n", gettid());
 }
 
 void RealtimeThread::run_deadline(bool deadline_permissions) {
