@@ -43,7 +43,7 @@ install(TARGETS eth2vcan DESTINATION bin)
 
 if(BUILD_MOTOR_UTIL)
     add_executable(motor_util motor_util.cpp )
-    target_link_libraries(motor_util motor_manager json)
+    target_link_libraries(motor_util motor_manager json ${ATOMIC_LIBRARY})
     target_include_directories(motor_util PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/../../)
     install(TARGETS motor_util DESTINATION bin)
 

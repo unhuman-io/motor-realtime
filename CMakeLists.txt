@@ -36,6 +36,18 @@ if(NOT CPACK_PACKAGING_INSTALL_PREFIX)
 endif()
 configure_file(postinst.in postinst @ONLY)
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA postinst)
+# Some 32 bit targets (armv6) have no instructions for a 64 bit atomic: there a
+# std::atomic of a 64 bit type calls libatomic, which then is linked (ATOMIC_LIBRARY) and
+# has to be on the host the package is installed to.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+    #include <atomic>
+    std::atomic<double> x;
+    int main() { x = x + 1; return 0; }" ATOMIC64_WITHOUT_LIBATOMIC)
+if(NOT ATOMIC64_WITHOUT_LIBATOMIC)
+    set(ATOMIC_LIBRARY atomic)
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}, libatomic1")
+endif()
 INCLUDE(CPack)
 
 include(CheckIncludeFileCXX)
