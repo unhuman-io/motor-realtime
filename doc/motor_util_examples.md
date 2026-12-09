@@ -282,6 +282,19 @@ The reads and writes are in a thread of `motor_util` that asks for SCHED_FIFO it
 see [Reading status](#reading-status), and `--cpu 11` keeps that thread on a cpu as 
 `taskset` does the program here. Neither needs `sudo` if `motor_util` has its 
 capabilities.
+
+The cpu to choose is the one that handles the interrupt of the interface the motors 
+are on. Each read waits for the motors to answer, and the answer arrives as that 
+interrupt: a thread on another cpu is then woken on a cpu that has gone idle 
+meanwhile, which takes longer and not always the same time. With a motor on a PCI CAN 
+interface, 10000 reads per second were asked for: 3000 a second came unpinned, with 
+50 us of jitter, and 3300 with 10 to 20 us on the cpu of the interrupt.
+```console
+$ # the cpu that handles the interrupt of can0 (PCI), or see /proc/interrupts
+$ cat /proc/irq/$(cat /sys/class/net/can0/device/irq)/effective_affinity_list
+13
+$ motor_util --can can0 read --statistics --frequency 10000 --cpu 13
+```
 It also may make sense to isolate that cpu core or your system so that other processes 
 can't run on it unless specifically requested to. This is done the the Linux 
 kernel command line that is used at boot. For `systemd-boot` on Pop OS form me this 
