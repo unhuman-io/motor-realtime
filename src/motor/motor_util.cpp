@@ -181,6 +181,8 @@ struct ReadOptions {
     bool fastlog;
     bool fastlog2;
     bool print_reserved;
+    bool fifo = false;
+    int cpu = -1;
 };
 
 struct TrajectoryOptions {
@@ -367,11 +369,6 @@ class TrajectoryThread : public MotorThread {
             motor_manager_.write_saved_commands();
         }
     }
-    // the latest from the thread
-    std::vector<Status> statuses() const {
-        Data data = cstack_.top();
-        return std::vector<Status>(data.statuses, data.statuses + stale_.size());
-    }
     uint32_t count() const { return count_; }
     double time_s() const { return last_t_s_; }
     // Per motor, the cycles without a new status and those in which the command could
@@ -424,6 +421,81 @@ class TrajectoryThread : public MotorThread {
     std::atomic<double> last_t_s_{0};
     std::atomic<bool> finished_{false};
     bool running_ = false;
+};
+
+// motor_util read: a MotorThread that in every cycle reads the statuses in the way the
+// options ask for, and with --read-write-statistics writes commands too. The main thread
+// prints what it has read (MotorThread::cstack()), so the reads keep their timing when
+// the printing is slow.
+class ReadThread : public MotorThread {
+ public:
+    // commands: what --read-write-statistics writes, with a count for host_timestamp.
+    ReadThread(const std::vector<std::shared_ptr<Motor>>& motors, const ReadOptions& opts, const std::vector<Command>& commands,
+               bool user_space_driver) :
+        MotorThread(1000, user_space_driver),
+        opts_(opts) {
+        // the period is a uint32_t of nanoseconds
+        if (!(opts.frequency_hz >= .25)) {
+            throw RuntimeException("read --frequency: .25 hz or more");
+        }
+        set_period_ns(static_cast<uint32_t>(1e9 / opts.frequency_hz));
+        if (opts.fifo || opts.cpu >= 0) {
+            set_scheduler(opts.fifo ? RealtimeThread::FIFO : RealtimeThread::NORMAL);
+            set_cpu(opts.cpu);
+        }
+        // the reads are as the options say: pre_update()
+        set_no_poll();
+        if (!opts.read_write_statistics) {
+            set_no_write();
+        }
+        // not needed, and not every motor can tell its clock frequency
+        set_no_controller_dt();
+        set_verbose(false);
+        // an error ends the thread, for motor_util to report
+        set_keep_exception();
+        // motor_util has checked the versions already, as asked for
+        motor_manager_.check_messages_version(Motor::MessagesCheck::NONE);
+        motor_manager_.set_motors(motors);
+        motor_manager_.set_commands(commands);
+        motor_manager_.set_auto_count(opts.read_write_statistics);
+        motor_manager_.set_reconnect(opts.reconnect);
+        if (opts.nonblock) {
+            for (auto& motor : motors) {
+                motor->set_nonblock();
+            }
+        }
+    }
+    ~ReadThread() { done(); }
+    // --ppoll: how often it did not get all the motors, and what it returned the last time
+    uint32_t multipoll_errors() const { return multipoll_errors_; }
+    int multipoll_error() const { return multipoll_error_; }
+
+ protected:
+    void pre_update() override {
+        if (opts_.aread) {
+            motor_manager_.aread();
+        }
+        if (opts_.poll) {
+            motor_manager_.poll();
+        }
+        if (opts_.ppoll) {
+            int retval = motor_manager_.multipoll(1000 * 1000);
+            if (retval < 0) {
+                multipoll_error_ = retval;
+                multipoll_errors_++;
+            }
+        }
+    }
+    void post_update() override {
+        if (opts_.nonblock) {
+            motor_manager_.start_nonblocking_read();
+        }
+    }
+
+ private:
+    ReadOptions opts_;
+    std::atomic<uint32_t> multipoll_errors_{0};
+    std::atomic<int> multipoll_error_{0};
 };
 
 // AI generated formatter for fully expanded --help-all
@@ -596,6 +668,8 @@ int _main(int argc, char** argv) {
     read_option->add_flag("--aread", read_opts.aread, "Use aread before poll");
     read_option->add_flag("--nonblock", read_opts.nonblock, "Use non-blocking i/o for read");
     read_option->add_option("--frequency", read_opts.frequency_hz, "Read frequency in Hz");
+    read_option->add_flag("--fifo", read_opts.fifo, "SCHED_FIFO for the reading thread, the default is SCHED_DEADLINE");
+    read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only, not with SCHED_DEADLINE");
     read_option->add_flag("--statistics", read_opts.statistics, "Print statistics rather than values");
     read_option->add_flag("--read-write-statistics", read_opts.read_write_statistics, "Perform read then write when doing statistics test");
     auto text_read = read_option->add_option("--text", read_opts.text, "Read the text api for variable")->expected(0, -1)->capture_default_str();
@@ -1216,8 +1290,6 @@ int _main(int argc, char** argv) {
                 throw RuntimeException("No motors connected");
             }
 
-            m.set_reconnect(read_opts.reconnect);
-
             if (read_opts.fastlog) {
                 std::cout << m.motors()[0]->get_fast_log();
                 return 0;
@@ -1320,39 +1392,43 @@ int _main(int argc, char** argv) {
                     }
                 }
                 std::cout << ANSI_RESET << std::endl;
-                auto start_time = std::chrono::steady_clock::now();
-                auto next_time = start_time;
-                auto loop_start_time = start_time;
-                int64_t period_ns = static_cast<int64_t>(1e9 / read_opts.frequency_hz);
-                Statistics exec(100), period(100), hops(100 * m.motors().size());
-                if (trajectory_thread) {
-                    // the trajectory thread reads the motors, the statuses come from it
-                    read_opts.aread = read_opts.poll = read_opts.ppoll = read_opts.nonblock = false;
-                }
-                if (read_opts.nonblock) {
-                    for (auto& m : m.motors()) {
-                        m->set_nonblock();
-                    }
-                }
-                while (!signal_exit) {
-                    auto last_loop_start_time = loop_start_time;
-                    loop_start_time = std::chrono::steady_clock::now();
-                    next_time += std::chrono::nanoseconds(period_ns);
-                    if (read_opts.aread) {
-                        m.aread();
-                    }
-                    if (read_opts.poll) {
-                        m.poll();
-                    }
-                    if (read_opts.ppoll) {
-                        int retval = m.multipoll(1000 * 1000);
-                        if (retval < 0) {
-                            std::cerr << "multipoll time out " << retval << std::endl;
-                        }
-                    }
 
-                    auto status = trajectory_thread ? trajectory_thread->statuses() : m.read();
-                    auto exec_time = std::chrono::steady_clock::now();
+                // The statuses are read by a realtime thread: the one of the trajectory,
+                // if there is one, or else one for this. They are printed here as they
+                // come out of it, so the reads keep their timing when printing is slow.
+                std::unique_ptr<ReadThread> read_thread;
+                MotorThread* thread = trajectory_thread.get();
+                // of the statuses of the thread, every one of this many is printed
+                uint32_t every = 1;
+                if (thread) {
+                    // its frequency is that of the commands
+                    if (read_opts.frequency_hz > 0) {
+                        every = static_cast<uint32_t>(std::max(1L, std::lround(1e9 / thread->get_period_ns() / read_opts.frequency_hz)));
+                    }
+                } else {
+                    read_thread = std::make_unique<ReadThread>(motors, read_opts, m.commands(), user_space_driver);
+                    read_thread->init();
+                    thread = read_thread.get();
+                }
+                const auto& stack = thread->cstack();
+                // the number, in the stack, of the next status to print: the first new one
+                uint32_t next = stack.count() + 1;
+                if (read_thread) {
+                    read_thread->run();
+                    for (auto& e : read_thread->setup_errors()) {
+                        std::cerr << "read thread: " << e << std::endl;
+                    }
+                }
+
+                Statistics exec(100), period(100), hops(100 * motors.size());
+                bool first = true;
+                std::chrono::steady_clock::time_point start_time, last_time;
+                // data: one cycle of the thread
+                auto print = [&](const Data& data) {
+                    const std::vector<Status>& status = data.statuses;
+                    if (first) {
+                        start_time = data.time_start;
+                    }
 
                     if (*bits_option) {
                         static Statistics motor_encoder(read_opts.bits[0]), output_encoder(read_opts.bits[0]), iq(read_opts.bits[0]);
@@ -1367,11 +1443,13 @@ int _main(int argc, char** argv) {
                     } else if (read_opts.statistics || read_opts.read_write_statistics) {
                         static int i = 0;
                         i++;
-                        auto last_exec = std::chrono::duration_cast<std::chrono::nanoseconds>(exec_time - loop_start_time).count();
-                        auto last_start = std::chrono::duration_cast<std::chrono::nanoseconds>(loop_start_time - start_time).count();
-                        auto last_period = std::chrono::duration_cast<std::chrono::nanoseconds>(loop_start_time - last_loop_start_time).count();
+                        // the read and what the options have before it
+                        auto last_exec = std::chrono::duration_cast<std::chrono::nanoseconds>(data.read_time - data.time_start).count();
+                        auto last_start = std::chrono::duration_cast<std::chrono::nanoseconds>(data.time_start - start_time).count();
                         exec.push(last_exec);
-                        period.push(last_period);
+                        if (!first) {
+                            period.push(std::chrono::duration_cast<std::chrono::nanoseconds>(data.time_start - last_time).count());
+                        }
                         if (i > 100) {
                             i = 0;
                             auto width = 12;
@@ -1382,17 +1460,19 @@ int _main(int argc, char** argv) {
                             std::cout << std::endl;
                         }
                         if (read_opts.read_write_statistics) {
-                            for (auto s : status) {
-                                hops.push(m.get_auto_count() - s.host_timestamp_received);
+                            // The commands of a cycle are written after its read, with
+                            // their count: the one before it is the latest that these
+                            // statuses can be an answer to.
+                            const uint32_t count_before = data.commands[0].host_timestamp - 1;
+                            for (auto& s : status) {
+                                hops.push(count_before - s.host_timestamp_received);
                             }
-                            m.set_auto_count();
-                            m.write_saved_commands();
                         }
                     } else {
                         std::cout << std::fixed;
                         std::cout << std::setprecision(9);
                         if (read_opts.host_time) {
-                            std::cout << std::chrono::duration_cast<std::chrono::nanoseconds>(loop_start_time - start_time).count() / 1e9 << ", ";
+                            std::cout << std::chrono::duration_cast<std::chrono::nanoseconds>(data.time_start - start_time).count() / 1e9 << ", ";
                         }
                         if (read_opts.timestamp_in_seconds) {
                             static auto last_status = status;
@@ -1426,14 +1506,49 @@ int _main(int argc, char** argv) {
                         }
                         std::cout << std::endl;
                     }
-                    if (read_opts.nonblock) {
-                        m.start_nonblocking_read();
-                    }
+                    first = false;
+                    last_time = data.time_start;
+                };
 
-                    // option to not sleep
-                    // while (std::chrono::steady_clock::now() < next_time);
-                    interruptible_sleep_until(next_time);
+                Data data;
+                uint32_t seen = 0, not_printed = 0, multipoll_errors = 0;
+                // everything that the thread has read since the last time
+                auto print_new = [&] {
+                    // next is at most one more than the count; by the difference, as the count wraps
+                    while (static_cast<int32_t>(stack.count() - next) >= 0) {
+                        if (!stack.read(next, data)) {
+                            // So far behind that the stack no longer has it: on from the latest.
+                            const uint32_t latest = stack.count();
+                            not_printed += latest - next;
+                            next = latest;
+                            continue;
+                        }
+                        next++;
+                        if (seen++ % every == 0) {
+                            print(data);
+                        }
+                    }
+                    if (read_thread) {
+                        for (; multipoll_errors != read_thread->multipoll_errors(); multipoll_errors++) {
+                            std::cerr << "multipoll time out " << read_thread->multipoll_error() << std::endl;
+                        }
+                    }
+                };
+                // often enough for a line to be printed soon after it is read, and for ctrl-c
+                const auto wait = std::chrono::nanoseconds(std::min<uint32_t>(thread->get_period_ns(), 10 * 1000 * 1000));
+                while (!signal_exit && !thread->failed()) {
+                    print_new();
+                    std::this_thread::sleep_for(wait);
                 }
+                if (read_thread) {
+                    read_thread->done();
+                }
+                // what was read up to the end
+                print_new();
+                if (not_printed) {
+                    std::cerr << "read: " << not_printed << " statuses not printed, they came faster than they were printed" << std::endl;
+                }
+                thread->rethrow_exception();
             }
         }
 

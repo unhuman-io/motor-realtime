@@ -94,6 +94,16 @@ mcu_timestamp0, host_timestamp_received0, motor_position0, joint_position0, iq0,
  349382901, 0,  0.00000,  0.00000, -0.53306,  0.00000, 0, 0.00000, 349386072, 349369072, 
  ...
 ```
+The statuses are read by a realtime thread (`MotorThread`) and printed by the rest of 
+the program, so a slow terminal or file does not change when the motors are read. If 
+the printing falls about 100 statuses behind, the ones it did not get to are left out 
+and a message at the end says how many. 
+The thread asks for realtime scheduling and locks its memory, for which `motor_util` 
+needs the capabilities described under [Trajectory](#trajectory). Without them it says 
+so and runs with ordinary scheduling. `--fifo` and `--cpu` choose SCHED_FIFO and a cpu 
+for the thread instead of the default SCHED_DEADLINE. 
+With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 
+them, or every few to come near `--frequency`.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
@@ -105,8 +115,8 @@ mcu_timestamp0, host_timestamp_received0, motor_position0, joint_position0, iq0,
 ### Reading to csv
 Using the `--csv` option above provides a csv readable format that is output to the 
 terminal. This can be redirected to a file, or printed and redirected to a file using 
-`tee`. Using tee is also sometimes helpful just in order to provide a buffer that prevents
-file writes from blocking the process.
+`tee`. A file that is slow to write no longer delays the reads, see above, but a buffer 
+like the one of `tee` still helps the printing to keep up.
 ```console
 $ motor_util read --csv > data.csv
 $ motor_util read --csv | tee data.csv
@@ -265,6 +275,10 @@ will move between cores and cause some latency during that process
 ```console
 $ sudo taskset -c 11 chrt -f 99 motor_util read --read-write-statistics
 ```
+The reads and writes are in a thread of `motor_util` that asks for realtime scheduling 
+itself, see [Reading status](#reading-status). Its options `--fifo` and `--cpu 11` ask 
+for the same as `chrt` and `taskset` do here, for that thread only, and need no `sudo` 
+if `motor_util` has its capabilities.
 It also may make sense to isolate that cpu core or your system so that other processes 
 can't run on it unless specifically requested to. This is done the the Linux 
 kernel command line that is used at boot. For `systemd-boot` on Pop OS form me this 
