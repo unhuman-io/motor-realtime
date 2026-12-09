@@ -20,6 +20,7 @@
 #include <ifaddrs.h>
 
 #include "poll.h"
+#include <chrono>
 
 namespace obot {
 
@@ -437,17 +438,31 @@ ssize_t MotorCAN::read() {
     int poll_result;
     int nbytes = 0;
     bool status_received = false;
+    const auto wait_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(current_timeout);
     do {
-        poll_result = ::poll(&tmp, 1, current_timeout /* ms */);
-        current_timeout = 0;
+        // The wait is for the first status. After it, and when the time is up, only
+        // what else has arrived is taken.
+        int wait_ms = 0;
+        if (current_timeout > 0 && !status_received) {
+            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(wait_end - std::chrono::steady_clock::now()).count();
+            wait_ms = left < 0 ? 0 : static_cast<int>(left) + 1;
+        }
+        poll_result = ::poll(&tmp, 1, wait_ms /* ms */);
         if (poll_result > 0) {
-            nbytes = ::read(fd_, &frame, sizeof(struct canfd_frame));
-            if (nbytes > 0) {
-                if (frame.can_id == ((3 << 7) | devnum_)) {
-                    int length = std::min((size_t)frame.len, sizeof(status_));
-                    std::memcpy(&status_, frame.data, length);
-                    status_received = true;
-                }
+            int frame_bytes = ::read(fd_, &frame, sizeof(struct canfd_frame));
+            if (frame_bytes < 0) {
+                // the error is in errno
+                return frame_bytes;
+            }
+            // A status has data. A frame with this id and none is a request for a
+            // status, that of another program on this interface: a socket is also
+            // given what the other sockets of its host send. It is not the answer, and
+            // the wait goes on.
+            if (frame_bytes > 0 && frame.can_id == ((3 << 7) | devnum_) && frame.len > 0) {
+                int length = std::min((size_t)frame.len, sizeof(status_));
+                std::memcpy(&status_, frame.data, length);
+                status_received = true;
+                nbytes = frame_bytes;
             }
         }
     } while (poll_result > 0);
