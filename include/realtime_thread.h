@@ -25,7 +25,8 @@ class RealtimeThread {
     //   restricted CPU affinity.
     // NORMAL sleeps until each period without any realtime scheduling.
     // With FIFO and NORMAL a cycle that ran past its period is not followed by a burst
-    // of cycles to catch up: the periods that were missed are skipped and counted.
+    // of cycles to catch up: the periods that were missed are skipped and counted
+    // (or see set_skip_missed_periods()).
     enum Scheduler { DEADLINE,
                      FIFO,
                      NORMAL };
@@ -56,6 +57,12 @@ class RealtimeThread {
     }
     // FIFO and NORMAL: run on this CPU only; -1 (the default) for any.
     void set_cpu(int cpu) { cpu_ = cpu; }
+    // FIFO and NORMAL, what follows a cycle that ran past its period. Skipping (the
+    // default) leaves out the periods that were missed: the next cycle starts at the
+    // next period, as a control loop wants. Without it no period is left out: the
+    // cycles follow each other without a wait until they have caught up. That is for a
+    // thread that is to run as often as it can, up to its frequency.
+    void set_skip_missed_periods(bool skip_missed_periods) { skip_missed_periods_ = skip_missed_periods; }
     void set_lock_memory(bool lock_memory) { lock_memory_ = lock_memory; }
     // An exception out of update() ends the thread, and as in any thread that ends the
     // program. With this the thread ends alone and keeps the exception: failed() then
@@ -71,7 +78,8 @@ class RealtimeThread {
     const std::vector<std::string>& setup_errors() const { return setup_errors_; }
     // Cycles whose period was off by more than 10 %.
     uint32_t jitter_errors() const { return jitter_error_.load(); }
-    // FIFO and NORMAL: periods skipped because a cycle ran past its period.
+    // FIFO and NORMAL: periods skipped because a cycle ran past its period. Without
+    // set_skip_missed_periods(): the cycles that ended late.
     uint32_t overruns() const { return overruns_.load(); }
     // With set_keep_exception(): whether the thread has ended with an exception.
     bool failed() const { return failed_.load(); }
@@ -110,6 +118,7 @@ class RealtimeThread {
     Scheduler scheduler_ = DEADLINE;
     int fifo_priority_ = 80;
     int cpu_ = -1;
+    bool skip_missed_periods_ = true;
     bool lock_memory_ = true;
     bool deadline_permissions_ = false;
     bool keep_exception_ = false;

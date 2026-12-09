@@ -181,7 +181,7 @@ struct ReadOptions {
     bool fastlog;
     bool fastlog2;
     bool print_reserved;
-    bool fifo = false;
+    bool deadline = false;
     int cpu = -1;
 };
 
@@ -439,10 +439,14 @@ class ReadThread : public MotorThread {
             throw RuntimeException("read --frequency: .25 hz or more");
         }
         set_period_ns(static_cast<uint32_t>(1e9 / opts.frequency_hz));
-        if (opts.fifo || opts.cpu >= 0) {
-            set_scheduler(opts.fifo ? RealtimeThread::FIFO : RealtimeThread::NORMAL);
-            set_cpu(opts.cpu);
-        }
+        // SCHED_FIFO unless asked: a cycle here mostly waits for the motors to answer,
+        // and SCHED_DEADLINE takes that wait out of the time it gives the thread. Over
+        // CAN that cost a third of the cycles at 2000 hz.
+        set_scheduler(opts.deadline ? RealtimeThread::DEADLINE : RealtimeThread::FIFO);
+        set_cpu(opts.cpu);
+        // At a frequency that the motors can't answer at, as often as they do: a read
+        // that is late is followed by the next at once, not at the next period.
+        set_skip_missed_periods(false);
         // the reads are as the options say: pre_update()
         set_no_poll();
         if (!opts.read_write_statistics) {
@@ -668,8 +672,8 @@ int _main(int argc, char** argv) {
     read_option->add_flag("--aread", read_opts.aread, "Use aread before poll");
     read_option->add_flag("--nonblock", read_opts.nonblock, "Use non-blocking i/o for read");
     read_option->add_option("--frequency", read_opts.frequency_hz, "Read frequency in Hz");
-    read_option->add_flag("--fifo", read_opts.fifo, "SCHED_FIFO for the reading thread, the default is SCHED_DEADLINE");
-    read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only, not with SCHED_DEADLINE");
+    auto read_deadline = read_option->add_flag("--deadline", read_opts.deadline, "SCHED_DEADLINE for the reading thread, the default is SCHED_FIFO");
+    read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only")->excludes(read_deadline);
     read_option->add_flag("--statistics", read_opts.statistics, "Print statistics rather than values");
     read_option->add_flag("--read-write-statistics", read_opts.read_write_statistics, "Perform read then write when doing statistics test");
     auto text_read = read_option->add_option("--text", read_opts.text, "Read the text api for variable")->expected(0, -1)->capture_default_str();

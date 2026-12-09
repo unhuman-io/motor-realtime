@@ -229,7 +229,10 @@ void RealtimeThread::run_periodic() {
         struct timespec wake = {};
         wake.tv_sec = wake_ns / 1000000000;
         wake.tv_nsec = wake_ns % 1000000000;
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr) == EINTR) {
+        // Not for a time that has come already (a cycle after one that ran past its
+        // period, when those are not skipped): that still lets go of the processor, and
+        // getting it back took 50 us.
+        while (next_time > std::chrono::steady_clock::now() && clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr) == EINTR) {
         }
         auto loop_start_time = std::chrono::steady_clock::now();
         wake_latency_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(loop_start_time - next_time).count();
@@ -244,11 +247,15 @@ void RealtimeThread::run_periodic() {
         next_time += period;
         auto now = std::chrono::steady_clock::now();
         overrun_ = now > next_time;
-        if (overrun_) {
+        if (overrun_ && skip_missed_periods_) {
             // skip the periods that were missed instead of running a burst to catch up
             auto missed = (now - next_time) / period + 1;
             next_time += missed * period;
             overruns_ += missed;
+        } else if (overrun_) {
+            // The periods stay as they are: the cycles from here follow each other
+            // without a wait until they are back on them.
+            overruns_++;
         }
     }
 }

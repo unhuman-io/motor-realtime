@@ -98,10 +98,13 @@ The statuses are read by a realtime thread (`MotorThread`) and printed by the re
 the program, so a slow terminal or file does not change when the motors are read. If 
 the printing falls about 100 statuses behind, the ones it did not get to are left out 
 and a message at the end says how many. 
-The thread asks for realtime scheduling and locks its memory, for which `motor_util` 
-needs the capabilities described under [Trajectory](#trajectory). Without them it says 
-so and runs with ordinary scheduling. `--fifo` and `--cpu` choose SCHED_FIFO and a cpu 
-for the thread instead of the default SCHED_DEADLINE. 
+The thread asks for realtime scheduling (SCHED_FIFO) and locks its memory, for which 
+`motor_util` needs the capabilities described under [Trajectory](#trajectory). Without 
+them it says so and runs with ordinary scheduling. `--cpu` keeps the thread on one cpu. 
+`--deadline` asks for SCHED_DEADLINE instead, which reads less often than asked when 
+the motors take a large part of the period to answer. 
+At a `--frequency` that the motors can't answer at, the reads follow each other as 
+fast as the answers come. 
 With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 
 them, or every few to come near `--frequency`.
 
@@ -275,10 +278,10 @@ will move between cores and cause some latency during that process
 ```console
 $ sudo taskset -c 11 chrt -f 99 motor_util read --read-write-statistics
 ```
-The reads and writes are in a thread of `motor_util` that asks for realtime scheduling 
-itself, see [Reading status](#reading-status). Its options `--fifo` and `--cpu 11` ask 
-for the same as `chrt` and `taskset` do here, for that thread only, and need no `sudo` 
-if `motor_util` has its capabilities.
+The reads and writes are in a thread of `motor_util` that asks for SCHED_FIFO itself, 
+see [Reading status](#reading-status), and `--cpu 11` keeps that thread on a cpu as 
+`taskset` does the program here. Neither needs `sudo` if `motor_util` has its 
+capabilities.
 It also may make sense to isolate that cpu core or your system so that other processes 
 can't run on it unless specifically requested to. This is done the the Linux 
 kernel command line that is used at boot. For `systemd-boot` on Pop OS form me this 

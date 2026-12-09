@@ -171,6 +171,56 @@ int main() {
         assert(spaced >= 2);
     }
 
+    // Cycles that all run past their period, without skipping: each starts when the one
+    // before it ends, not at the next period after that. And one slow cycle is caught up.
+    {
+        std::atomic<int> cycles{0};
+        RealtimeThread thread(1000, [&] {
+            cycles++;
+            std::this_thread::sleep_for(std::chrono::microseconds(1300));
+        });
+        thread.set_scheduler(RealtimeThread::NORMAL);
+        thread.set_lock_memory(false);
+        thread.run();
+        sleep_ms(200);
+        thread.done();
+        int skipping = cycles;
+        uint32_t skipped = thread.overruns();
+
+        cycles = 0;
+        thread.set_skip_missed_periods(false);
+        thread.run();
+        sleep_ms(200);
+        thread.done();
+        std::cout << "cycles of 1.3 ms at 1000 Hz, in 200 ms: " << skipping << " when the missed periods are skipped, "
+                  << cycles << " when not" << std::endl;
+        // every 2 ms, or every 1.3 ms and a little
+        assert(skipping > 60 && skipping < 110);
+        assert(skipped > 60);
+        assert(cycles > skipping + 20);
+        assert(thread.overruns() > skipped + 60);
+    }
+    {
+        std::atomic<int> cycles{0};
+        std::atomic<bool> slow{false};
+        RealtimeThread thread(1000, [&] {
+            cycles++;
+            if (slow.exchange(false)) {
+                sleep_ms(30);
+            }
+        });
+        thread.set_scheduler(RealtimeThread::NORMAL);
+        thread.set_lock_memory(false);
+        thread.set_skip_missed_periods(false);
+        thread.run();
+        sleep_ms(20);
+        slow = true;
+        sleep_ms(180);
+        thread.done();
+        std::cout << cycles << " cycles in 200 ms at 1000 Hz with one cycle of 30 ms that is caught up" << std::endl;
+        assert(cycles > 185 && cycles < 215);
+    }
+
     // FIFO on a CPU: either it is permitted, or setup_errors() says what was not and the
     // thread runs all the same.
     {
