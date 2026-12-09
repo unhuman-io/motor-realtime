@@ -181,7 +181,7 @@ struct ReadOptions {
     bool fastlog;
     bool fastlog2;
     bool print_reserved;
-    bool deadline = false;
+    RealtimeThread::Scheduler scheduler = RealtimeThread::FIFO;
     int cpu = -1;
 };
 
@@ -442,7 +442,10 @@ class ReadThread : public MotorThread {
         // SCHED_FIFO unless asked: a cycle here mostly waits for the motors to answer,
         // and SCHED_DEADLINE takes that wait out of the time it gives the thread. Over
         // CAN that cost a third of the cycles at 2000 hz.
-        set_scheduler(opts.deadline ? RealtimeThread::DEADLINE : RealtimeThread::FIFO);
+        if (opts.scheduler == RealtimeThread::DEADLINE && opts.cpu >= 0) {
+            throw RuntimeException("read --cpu: not with --scheduler deadline, which the kernel refuses on one cpu");
+        }
+        set_scheduler(opts.scheduler);
         set_cpu(opts.cpu);
         // At a frequency that the motors can't answer at, as often as they do: a read
         // that is late is followed by the next at once, not at the next period.
@@ -672,8 +675,10 @@ int _main(int argc, char** argv) {
     read_option->add_flag("--aread", read_opts.aread, "Use aread before poll");
     read_option->add_flag("--nonblock", read_opts.nonblock, "Use non-blocking i/o for read");
     read_option->add_option("--frequency", read_opts.frequency_hz, "Read frequency in Hz");
-    auto read_deadline = read_option->add_flag("--deadline", read_opts.deadline, "SCHED_DEADLINE for the reading thread, the default is SCHED_FIFO");
-    read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only")->excludes(read_deadline);
+    std::vector<std::pair<std::string, RealtimeThread::Scheduler>> scheduler_map{
+        {"fifo", RealtimeThread::FIFO}, {"deadline", RealtimeThread::DEADLINE}, {"normal", RealtimeThread::NORMAL}};
+    read_option->add_option("--scheduler", read_opts.scheduler, "Scheduling of the reading thread: SCHED_FIFO, SCHED_DEADLINE, or as any other thread")->transform(CLI::CheckedTransformer(scheduler_map, CLI::ignore_case))->default_str("fifo");
+    read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only, not with deadline");
     read_option->add_flag("--statistics", read_opts.statistics, "Print statistics rather than values");
     read_option->add_flag("--read-write-statistics", read_opts.read_write_statistics, "Perform read then write when doing statistics test");
     auto text_read = read_option->add_option("--text", read_opts.text, "Read the text api for variable")->expected(0, -1)->capture_default_str();

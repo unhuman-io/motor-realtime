@@ -100,9 +100,10 @@ the printing falls about 100 statuses behind, the ones it did not get to are lef
 and a message at the end says how many. 
 The thread asks for realtime scheduling (SCHED_FIFO) and locks its memory, for which 
 `motor_util` needs the capabilities described under [Trajectory](#trajectory). Without 
-them it says so and runs with ordinary scheduling. `--cpu` keeps the thread on one cpu. 
-`--deadline` asks for SCHED_DEADLINE instead, which reads less often than asked when 
-the motors take a large part of the period to answer. 
+them it says so and runs with ordinary scheduling. `--cpu` keeps the thread on one cpu, 
+see [Performance](#performance) for which. `--scheduler normal` is ordinary scheduling 
+by choice, and `--scheduler deadline` is SCHED_DEADLINE, which reads less often than 
+asked when the motors take a large part of the period to answer. 
 At a `--frequency` that the motors can't answer at, the reads follow each other as 
 fast as the answers come. 
 With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 
