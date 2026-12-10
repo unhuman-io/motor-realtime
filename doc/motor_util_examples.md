@@ -116,9 +116,18 @@ the node sends an answer: the two frames destroy each other and are sent again, 
 a node that this happens to often enough leaves the bus until it is reset. 
 `motor_util` therefore takes turns with other programs, by a lock on a file in `/tmp` 
 for each request and the wait for its answer (also when it looks for the nodes). 
-That costs a read about 5 us. `--no-can-lock` leaves it out. A program that uses the 
+That costs a read a few us. `--no-can-lock` leaves it out. A program that uses the 
 library gets the lock with `MotorCAN::set_lock_requests(true)`, and it only helps 
 between programs that all have it.
+
+The lock has no order and no priority:
+- A program that reads as fast as the node answers (`--frequency` above what the bus 
+gives) takes the lock again right away, so another program gets few turns, and none 
+if both run `--scheduler fifo` on the same `--cpu`. At a frequency that the bus keeps 
+up with, every program gets its rate.
+- A program holds the lock until it has its answer. One with ordinary scheduling on a 
+busy computer can be kept off its cpu for milliseconds at that point, and a realtime 
+program that asks the same node waits as long.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
