@@ -219,7 +219,9 @@ void RealtimeThread::run_deadline(bool deadline_permissions) {
 // cycles after it.
 void RealtimeThread::run_periodic() {
     const std::chrono::nanoseconds period(period_ns_);
-    start_time_ = std::chrono::steady_clock::now();
+    if (!start_time_set_) {
+        start_time_ = std::chrono::steady_clock::now();
+    }
     auto next_time = start_time_ + period;
     auto last_loop_start_time = start_time_;
     while (!done_.load()) {

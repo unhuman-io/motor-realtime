@@ -40,7 +40,11 @@ void MotorThread::init() {
     // allocate: not for data_, and not in the stack, which gets its memory here.
     data_ = Data(motor_manager_.size());
     cstack_.fill(data_);
+    // the times of this first read as those of a cycle, for a program that uses it as one
+    data_.time_start = std::chrono::steady_clock::now();
+    data_.aread_time = data_.time_start;
     data_.statuses = motor_manager_.read();
+    data_.read_time = std::chrono::steady_clock::now();
     last_mcu_timestamp_.resize(motor_manager_.size());
     for (int i = 0; i < motor_manager_.size(); i++) {
         last_mcu_timestamp_[i] = data_.statuses[i].mcu_timestamp;

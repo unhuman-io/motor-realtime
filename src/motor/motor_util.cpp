@@ -1426,6 +1426,16 @@ int _main(int argc, char** argv) {
                 // the number, in the stack, of the next status to print: the first new one
                 uint32_t next = stack.count() + 1;
                 if (read_thread) {
+                    const bool plain_read = !(read_opts.poll || read_opts.ppoll || read_opts.aread || read_opts.nonblock || read_opts.read_write_statistics);
+                    if (plain_read && read_opts.scheduler != RealtimeThread::DEADLINE) {
+                        // The status that init() read is the first line, with no wait for
+                        // the thread, and the cycles follow it a period apart.
+                        next = stack.count();
+                        read_thread->set_start_time(stack.top().time_start);
+                    } else {
+                        // the first cycle when the thread starts, not a period after
+                        read_thread->set_start_time(std::chrono::steady_clock::now() - std::chrono::nanoseconds(read_thread->get_period_ns()));
+                    }
                     read_thread->run();
                     for (auto& e : read_thread->setup_errors()) {
                         std::cerr << "read thread: " << e << std::endl;
@@ -1548,9 +1558,11 @@ int _main(int argc, char** argv) {
                 };
                 // often enough for a line to be printed soon after it is read, and for ctrl-c
                 const auto wait = std::chrono::nanoseconds(std::min<uint32_t>(thread->get_period_ns(), 10 * 1000 * 1000));
+                // until the first line, more often: it is there soon after the thread starts
+                const auto first_wait = std::min<std::chrono::nanoseconds>(wait, std::chrono::microseconds(200));
                 while (!signal_exit && !thread->failed()) {
                     print_new();
-                    std::this_thread::sleep_for(wait);
+                    std::this_thread::sleep_for(seen ? wait : first_wait);
                 }
                 if (read_thread) {
                     read_thread->done();

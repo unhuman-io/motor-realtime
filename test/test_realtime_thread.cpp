@@ -238,6 +238,27 @@ int main() {
         assert(cycles > 30);
     }
 
+    // The first cycle is one period after the thread starts, or after a start time that
+    // is given: with one a period back, at once.
+    {
+        for (bool at_once : {false, true}) {
+            std::atomic<int> cycles{0};
+            RealtimeThread thread(5, [&] { cycles++; }); // a period of 200 ms
+            thread.set_scheduler(RealtimeThread::NORMAL);
+            thread.set_lock_memory(false);
+            if (at_once) {
+                thread.set_start_time(std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
+            }
+            thread.run();
+            sleep_ms(60);
+            assert(cycles == (at_once ? 1 : 0));
+            sleep_ms(200);
+            // the second follows a period after the first, not sooner
+            assert(cycles == (at_once ? 2 : 1));
+            thread.done();
+        }
+    }
+
     // The default is as before: SCHED_DEADLINE, or sleeping where that is not permitted.
     {
         std::atomic<int> cycles{0};

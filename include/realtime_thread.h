@@ -55,6 +55,15 @@ class RealtimeThread {
         scheduler_ = scheduler;
         fifo_priority_ = fifo_priority;
     }
+    // FIFO and NORMAL: the time that the periods are counted from; the first cycle is one
+    // period after it. The default is the time that the thread starts. An earlier time
+    // puts the first cycle sooner, for example one period after something that was done
+    // before run(). With a time more than a period back the thread starts behind: see
+    // set_skip_missed_periods() for what follows.
+    void set_start_time(std::chrono::steady_clock::time_point start_time) {
+        start_time_ = start_time;
+        start_time_set_ = true;
+    }
     // FIFO and NORMAL: run on this CPU only; -1 (the default) for any.
     void set_cpu(int cpu) { cpu_ = cpu; }
     // FIFO and NORMAL, what follows a cycle that ran past its period. Skipping (the
@@ -118,6 +127,7 @@ class RealtimeThread {
     Scheduler scheduler_ = DEADLINE;
     int fifo_priority_ = 80;
     int cpu_ = -1;
+    bool start_time_set_ = false;
     bool skip_missed_periods_ = true;
     bool lock_memory_ = true;
     bool deadline_permissions_ = false;

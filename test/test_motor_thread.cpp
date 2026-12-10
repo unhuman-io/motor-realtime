@@ -128,6 +128,10 @@ static void test_read_only() {
     thread.init();
     const auto& stack = thread.cstack();
     assert(stack.top().size() == num_motors);
+    // the read of init() has its times, as a cycle has
+    const auto before_run = std::chrono::steady_clock::now();
+    assert(stack.top().time_start > before_run - std::chrono::seconds(10) && stack.top().time_start <= stack.top().read_time);
+    assert(stack.top().read_time <= before_run);
     uint32_t next = stack.count() + 1;
     thread.run();
 
