@@ -126,13 +126,14 @@ void RealtimeThread::setup() {
         attr.sched_priority = 0;
 
         attr.sched_policy = SCHED_DEADLINE;
-        attr.sched_runtime = period_ns_ * 9.0 / 10;
-        attr.sched_deadline = period_ns_ * 9.0 / 10;
+        attr.sched_runtime = period_ns_ * deadline_runtime_;
+        attr.sched_deadline = attr.sched_runtime;
         attr.sched_period = period_ns_;
 
         unsigned int flags = 0;
         if (sched_setattr(0, &attr, flags) < 0) {
-            failed("SCHED_DEADLINE not set, sleeping until each period instead");
+            failed("SCHED_DEADLINE with " + std::to_string(static_cast<int>(100 * deadline_runtime_ + .5)) +
+                   " % of a cpu not set, sleeping until each period instead");
         } else {
             deadline_permissions_ = true;
             if (debug_) {

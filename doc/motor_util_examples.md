@@ -104,6 +104,9 @@ them it says so and runs with ordinary scheduling. `--cpu` keeps the thread on o
 see [Performance](#performance) for which. `--scheduler normal` is ordinary scheduling 
 by choice, and `--scheduler deadline` is SCHED_DEADLINE, which reads less often than 
 asked when the motors take a large part of the period to answer. 
+With deadline the thread may run for `--deadline-runtime` of each period, .9 if not 
+given. The kernel refuses a part that its cpus have no room for ("Device or resource 
+busy"), which happens in a cpuset of one slow cpu: `--deadline-runtime .5` fits there. 
 At a `--frequency` that the motors can't answer at, the reads follow each other as 
 fast as the answers come. 
 With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 

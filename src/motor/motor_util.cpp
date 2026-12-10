@@ -183,6 +183,7 @@ struct ReadOptions {
     bool print_reserved;
     RealtimeThread::Scheduler scheduler = RealtimeThread::FIFO;
     int cpu = -1;
+    double deadline_runtime = .9;
 };
 
 struct TrajectoryOptions {
@@ -447,6 +448,7 @@ class ReadThread : public MotorThread {
         }
         set_scheduler(opts.scheduler);
         set_cpu(opts.cpu);
+        set_deadline_runtime(opts.deadline_runtime);
         // At a frequency that the motors can't answer at, as often as they do: a read
         // that is late is followed by the next at once, not at the next period.
         set_skip_missed_periods(false);
@@ -679,6 +681,7 @@ int _main(int argc, char** argv) {
         {"fifo", RealtimeThread::FIFO}, {"deadline", RealtimeThread::DEADLINE}, {"normal", RealtimeThread::NORMAL}};
     read_option->add_option("--scheduler", read_opts.scheduler, "Scheduling of the reading thread: SCHED_FIFO, SCHED_DEADLINE, or as any other thread")->transform(CLI::CheckedTransformer(scheduler_map, CLI::ignore_case))->default_str("fifo");
     read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only, not with deadline");
+    read_option->add_option("--deadline-runtime", read_opts.deadline_runtime, "With deadline, the part of a period that the reading thread may run; less for a cpuset of few or slow cpus")->check(CLI::Range(.01, 1.))->capture_default_str();
     read_option->add_flag("--statistics", read_opts.statistics, "Print statistics rather than values");
     read_option->add_flag("--read-write-statistics", read_opts.read_write_statistics, "Perform read then write when doing statistics test");
     auto text_read = read_option->add_option("--text", read_opts.text, "Read the text api for variable")->expected(0, -1)->capture_default_str();

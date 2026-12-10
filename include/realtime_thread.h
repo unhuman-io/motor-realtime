@@ -55,6 +55,13 @@ class RealtimeThread {
         scheduler_ = scheduler;
         fifo_priority_ = fifo_priority;
     }
+    // DEADLINE: the part of each period that the thread may run, which is also where its
+    // deadline is. The kernel refuses a part that the cpus of the thread have no room
+    // for: about .95 of all of them together is to give, less on cpus that are slower
+    // than the fastest. The default fits a computer's whole set of cpus; a cpuset of one
+    // slow cpu needs less. A thread that waits for an answer in its cycle must get it
+    // before the deadline, or the kernel holds it until the next period.
+    void set_deadline_runtime(double part_of_period) { deadline_runtime_ = part_of_period; }
     // FIFO and NORMAL: the time that the periods are counted from; the first cycle is one
     // period after it. The default is the time that the thread starts. An earlier time
     // puts the first cycle sooner, for example one period after something that was done
@@ -127,6 +134,7 @@ class RealtimeThread {
     Scheduler scheduler_ = DEADLINE;
     int fifo_priority_ = 80;
     int cpu_ = -1;
+    double deadline_runtime_ = .9;
     bool start_time_set_ = false;
     bool skip_missed_periods_ = true;
     bool lock_memory_ = true;
