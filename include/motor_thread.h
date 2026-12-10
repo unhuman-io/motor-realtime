@@ -41,6 +41,8 @@ class MotorThread : public RealtimeThread {
     // to answer every command with a status (Motor::set_cmd_status_req), which is how a
     // node on CAN gets to send statuses without being asked for each.
     void set_fault_tolerant(bool fault_tolerant = true) { fault_tolerant_ = fault_tolerant; }
+    // Whether init() prints the motors it has. Off for a program whose output is data.
+    void set_verbose(bool verbose) { verbose_ = verbose; }
     MotorManager& motor_manager() { return motor_manager_; }
     virtual void keyboard_press(char c) {}
 
@@ -58,6 +60,7 @@ class MotorThread : public RealtimeThread {
     bool user_space_driver_;
     bool use_poll_ = true;
     bool fault_tolerant_ = false;
+    bool verbose_ = true;
     double cpu_frequency_hz_[MAX_MOTORS];
 };
 

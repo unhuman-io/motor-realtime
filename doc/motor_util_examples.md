@@ -136,6 +136,28 @@ $ # current control chirp starting from 0 and increasing at 10 Hz/s
 $ motor_util set current_tuning --amplitude 1 --frequency 10 --mode chirp
 ```
 
+## Trajectory
+The tuning modes above generate the trajectory in the motor controller. The 
+`trajectory` command generates it on the host instead: it sends commands with the 
+position and the velocity of the trajectory at a fixed frequency, from a realtime 
+thread (`MotorThread`), until ctrl-c or `--duration`. The position is relative to 
+where each motor is at the start unless `--absolute` is given, and the last command 
+is to stay in place with zero velocity.
+The thread asks for realtime scheduling and locks its memory, which a user may only 
+do through the capabilities that the package sets on the installed `motor_util` 
+(`make setcap` for one in a build directory). Without them it says so and runs with 
+ordinary scheduling.
+```console
+$ # 1 rad, 2 Hz sine wave in position mode, commands at 1000 Hz
+$ motor_util trajectory --amplitude 1 --wave-frequency 2 --frequency 1000
+$ # log the statuses the thread reads while it runs, for 10 seconds
+$ motor_util trajectory --amplitude 1 --duration 10 read --csv > data.csv
+$ # noise with a flat spectrum from 1 to 50 Hz that stays within 0.2 rad
+$ motor_util trajectory --amplitude .2 --wave random --band 1 50
+$ # other modes and command fields come from set, which doesn't send by itself here
+$ motor_util set state --kp 10 --kd .1 trajectory --amplitude 1 --wave triangle
+```
+
 ## API
 There is also a separate communication channel over USB that is used for tuning 
 and debugging. It is referred to as the "text api" as it communicates using ASCII 

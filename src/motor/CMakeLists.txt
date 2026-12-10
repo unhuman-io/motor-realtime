@@ -43,7 +43,7 @@ install(TARGETS eth2vcan DESTINATION bin)
 
 if(BUILD_MOTOR_UTIL)
     add_executable(motor_util motor_util.cpp )
-    target_link_libraries(motor_util motor_manager json)
+    target_link_libraries(motor_util motor_manager json ${ATOMIC_LIBRARY})
     target_include_directories(motor_util PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/../../)
     install(TARGETS motor_util DESTINATION bin)
 
@@ -52,9 +52,11 @@ if(BUILD_MOTOR_UTIL)
     install(TARGETS motor_usbmon DESTINATION bin)
 endif()
 
+# As postinst.in does for the installed programs: raw sockets, and for motor_util
+# realtime scheduling and locked memory for its realtime threads
 add_custom_target(setcap
     COMMAND sudo setcap cap_net_raw+ep eth2vcan
-    COMMAND sudo setcap cap_net_raw+ep motor_util)
+    COMMAND sudo setcap cap_net_raw,cap_sys_nice,cap_ipc_lock+ep motor_util)
 add_dependencies(setcap eth2vcan motor_util)
 
 add_executable(motor_data_echo motor_data_echo.cpp)

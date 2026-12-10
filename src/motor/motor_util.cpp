@@ -9,10 +9,12 @@
 #include "rt_version.h"
 #include "CLI11.hpp"
 #include <queue>
+#include <random>
 #include <signal.h>
 #include <string>
 #include <sstream>
 #include "realtime_thread.h"
+#include "motor_thread.h"
 #include "keyboard.h"
 #include "motor_util_fun.h"
 #include <json.hpp>
@@ -181,6 +183,249 @@ struct ReadOptions {
     bool print_reserved;
 };
 
+struct TrajectoryOptions {
+    double frequency_hz = 1000;   // commands per second
+    TuningMode wave = TuningMode::SINE;
+    double amplitude = 0;
+    double wave_frequency_hz = 1;   // hz/s for chirp
+    double bias = 0;
+    bool absolute = false;
+    double duration_s = 0;   // 0: until interrupted
+    bool fifo = false;
+    int cpu = -1;
+    // random: noise between two frequencies, see trajectory_prepare()
+    std::vector<double> band_hz = {1, 10};
+    uint32_t seed = 1;
+    std::vector<double> noise_w, noise_phase;   // rad/s and rad of each sine
+    double noise_scale = 0;
+    double noise_period_s = 0, noise_peak_velocity = 0;
+};
+
+static constexpr double noise_fade_in_s = .5;
+
+// Sum of the sines of the noise at t_s, before the scale and the fade in
+static void noise_sum(const TrajectoryOptions& opts, double t_s, double& position, double& velocity) {
+    position = 0;
+    velocity = 0;
+    for (size_t i = 0; i < opts.noise_w.size(); i++) {
+        const double phase = opts.noise_w[i] * t_s + opts.noise_phase[i];
+        position += std::sin(phase);
+        velocity += opts.noise_w[i] * std::cos(phase);
+    }
+}
+
+// The random wave is noise with a flat spectrum from band_hz[0] to band_hz[1] and
+// nothing outside: a sum of sines of the same size with random phases (from the seed),
+// at multiples of 1/period in the band. So it repeats after the period, which makes it
+// possible to find its largest value: it is scaled for that to be the amplitude. Being
+// sines, the velocity that goes with the position is exact.
+// Throws if the band does not work out.
+void trajectory_prepare(TrajectoryOptions& opts) {
+    if (opts.wave != TuningMode::RANDOM) {
+        return;
+    }
+    const double low = opts.band_hz[0], high = opts.band_hz[1];
+    if (!(low > 0 && high >= low)) {
+        throw std::runtime_error("trajectory --band: needs 0 < LOW <= HIGH");
+    }
+    if (high > opts.frequency_hz / 2) {
+        throw std::runtime_error("trajectory --band: HIGH is more than half the frequency of the commands");
+    }
+    // 10 s, or longer for there to be a few lines in a narrow or low band
+    double period = std::max(10., 1 / low);
+    if (high > low) {
+        period = std::max(period, std::min(8 / (high - low), 1000.));
+    }
+    long k_low = std::lround(std::ceil(low * period - 1e-9)), k_high = std::lround(std::floor(high * period + 1e-9));
+    k_low = std::max(k_low, 1L);
+    if (k_high < k_low) {
+        k_high = k_low;
+    }
+    // what a cycle of the thread has time for
+    const long max_lines = 256;
+    const long lines = std::min(k_high - k_low + 1, max_lines);
+    std::mt19937 generator(opts.seed);
+    std::uniform_real_distribution<double> uniform(0, 2 * M_PI);
+    opts.noise_w.clear();
+    opts.noise_phase.clear();
+    for (long i = 0; i < lines; i++) {
+        // spread over the band if not every multiple is used
+        const long k = lines == 1 ? k_low : k_low + std::lround(static_cast<double>(i) * (k_high - k_low) / (lines - 1));
+        opts.noise_w.push_back(2 * M_PI * k / period);
+        opts.noise_phase.push_back(uniform(generator));
+    }
+    opts.noise_period_s = period;
+    // the largest value in a period
+    const double dt = 1 / (20 * opts.noise_w.back() / (2 * M_PI));
+    double peak = 0, peak_velocity = 0;
+    for (double t = 0; t < period; t += dt) {
+        double position, velocity;
+        noise_sum(opts, t, position, velocity);
+        peak = std::max(peak, std::fabs(position));
+        peak_velocity = std::max(peak_velocity, std::fabs(velocity));
+    }
+    opts.noise_scale = opts.amplitude / peak;
+    opts.noise_peak_velocity = opts.noise_scale * peak_velocity;
+}
+
+// The trajectory at time t_s from its start: position about 0, and its derivative.
+// All but the square wave start at 0. For the random wave after trajectory_prepare().
+void trajectory_point(const TrajectoryOptions& opts, double t_s, double& position, double& velocity) {
+    const double a = opts.amplitude;
+    const double f = opts.wave_frequency_hz;
+    switch (opts.wave) {
+        default:
+        case TuningMode::SINE:
+            position = a * std::sin(2 * M_PI * f * t_s);
+            velocity = a * 2 * M_PI * f * std::cos(2 * M_PI * f * t_s);
+            break;
+        case TuningMode::SQUARE:
+            position = std::sin(2 * M_PI * f * t_s) >= 0 ? a : -a;
+            velocity = 0;
+            break;
+        case TuningMode::TRIANGLE: {
+            double x = f * t_s - std::floor(f * t_s);   // 0 to 1 in each cycle
+            if (x < .25) {
+                position = a * 4 * x;
+                velocity = a * 4 * f;
+            } else if (x < .75) {
+                position = a * (2 - 4 * x);
+                velocity = -a * 4 * f;
+            } else {
+                position = a * (4 * x - 4);
+                velocity = a * 4 * f;
+            }
+            break;
+        }
+        case TuningMode::CHIRP: {
+            // frequency f*t: f is in hz/s, as for the tuning modes of the firmware
+            double phase = M_PI * f * t_s * t_s;
+            position = a * std::sin(phase);
+            velocity = a * 2 * M_PI * f * t_s * std::cos(phase);
+            break;
+        }
+        case TuningMode::RANDOM: {
+            noise_sum(opts, t_s, position, velocity);
+            position *= opts.noise_scale;
+            velocity *= opts.noise_scale;
+            if (t_s < noise_fade_in_s) {
+                // from 0 without a step: the noise is somewhere else at its start
+                const double x = M_PI * t_s / noise_fade_in_s;
+                const double fade = .5 * (1 - std::cos(x));
+                velocity = fade * velocity + .5 * std::sin(x) * M_PI / noise_fade_in_s * position;
+                position *= fade;
+            }
+            break;
+        }
+    }
+}
+
+// A trajectory computed on this host: a MotorThread that in every cycle reads the
+// statuses and sends every motor a command with the position and the velocity of the
+// trajectory at that time. It is fault tolerant (MotorThread::set_fault_tolerant), so a
+// motor that is late or gone is counted and does not stop the commands to the others.
+class TrajectoryThread : public MotorThread {
+ public:
+    // command: what is sent, but for position_desired, velocity_desired and
+    // host_timestamp (a count of the commands). offsets: added to the position, per motor.
+    TrajectoryThread(const std::vector<std::shared_ptr<Motor>>& motors, const TrajectoryOptions& opts, const Command& command,
+                     const std::vector<double>& offsets, bool user_space_driver) :
+        MotorThread(1000, user_space_driver),
+        opts_(opts),
+        offsets_(offsets),
+        stale_(motors.size(), 0),
+        write_failed_(motors.size(), 0) {
+        const uint32_t period_ns = static_cast<uint32_t>(1e9 / opts.frequency_hz);
+        set_period_ns(period_ns);
+        set_poll_timeout(std::min<uint32_t>(poll_timeout_ns_, period_ns / 2));
+        if (opts.fifo || opts.cpu >= 0) {
+            set_scheduler(opts.fifo ? RealtimeThread::FIFO : RealtimeThread::NORMAL);
+            set_cpu(opts.cpu);
+        }
+        set_fault_tolerant();
+        set_verbose(false);
+        // motor_util has checked the versions already, as asked for
+        motor_manager_.check_messages_version(Motor::MessagesCheck::NONE);
+        motor_manager_.set_motors(motors);
+        motor_manager_.set_commands(std::vector<Command>(motors.size(), command));
+    }
+    ~TrajectoryThread() { stop(); }
+    void start() {
+        init();
+        run();
+        running_ = true;
+    }
+    // Ends with a command to stay where the trajectory is, with velocity 0.
+    void stop() {
+        if (!running_) {
+            return;
+        }
+        running_ = false;
+        done();
+        if (!finished_ && count_ > 0) {
+            set_commands(last_t_s_, true);
+            motor_manager_.write_saved_commands();
+        }
+    }
+    // the latest from the thread
+    std::vector<Status> statuses() const {
+        Data data = cstack_.top();
+        return std::vector<Status>(data.statuses, data.statuses + stale_.size());
+    }
+    uint32_t count() const { return count_; }
+    double time_s() const { return last_t_s_; }
+    // Per motor, the cycles without a new status and those in which the command could
+    // not be written. For after stop().
+    const std::vector<uint32_t>& stale() const { return stale_; }
+    const std::vector<uint32_t>& write_failed() const { return write_failed_; }
+
+ protected:
+    void controller_update() override {
+        for (size_t i = 0; i < stale_.size(); i++) {
+            // nothing answers a command before the first one
+            stale_[i] += count_ > 0 && !data_.status_fresh[i];
+            write_failed_[i] += data_.write_failed[i];
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (count_ == 0) {
+            trajectory_start_time_ = now;
+        }
+        if (!finished_) {
+            double t_s = std::chrono::duration<double>(now - trajectory_start_time_).count();
+            if (opts_.duration_s > 0 && t_s >= opts_.duration_s) {
+                // from here on the same command, to stay at the end
+                set_commands(opts_.duration_s, true);
+                finished_ = true;
+                signal_exit = true;
+            } else {
+                set_commands(t_s, false);
+            }
+        }
+        motor_manager_.set_command_count(count_);
+        count_++;
+    }
+
+ private:
+    void set_commands(double t_s, bool hold) {
+        double position, velocity;
+        trajectory_point(opts_, t_s, position, velocity);
+        auto& commands = motor_manager_.commands();
+        for (size_t i = 0; i < commands.size(); i++) {
+            commands[i].position_desired = opts_.bias + offsets_[i] + position;
+            commands[i].velocity_desired = hold ? 0 : velocity;
+        }
+        last_t_s_ = t_s;
+    }
+    TrajectoryOptions opts_;
+    std::vector<double> offsets_;
+    std::vector<uint32_t> stale_, write_failed_;
+    std::chrono::steady_clock::time_point trajectory_start_time_;
+    std::atomic<uint32_t> count_{0};
+    std::atomic<double> last_t_s_{0};
+    std::atomic<bool> finished_{false};
+    bool running_ = false;
+};
+
 // AI generated formatter for fully expanded --help-all
 class DeepHelpFormatter : public CLI::Formatter {
  public:
@@ -318,6 +563,32 @@ int _main(int argc, char** argv) {
     tuning_mode->add_option("--bias", command.tuning_command.bias, "Trajectory offset");
     auto voltage_mode = set->add_subcommand("voltage", "Voltage mode")->final_callback([&]() { command.mode_desired = ModeDesired::VOLTAGE; });
     voltage_mode->add_option("--voltage", command.voltage.voltage_desired, "Vq voltage desired");
+    TrajectoryOptions trajectory_opts;
+    decltype(command.mode_desired) trajectory_mode = ModeDesired::POSITION;
+    std::vector<std::pair<std::string, TuningMode>> trajectory_wave_map{
+        {"sine", TuningMode::SINE}, {"square", TuningMode::SQUARE}, {"triangle", TuningMode::TRIANGLE}, {"chirp", TuningMode::CHIRP}, {"random", TuningMode::RANDOM}};
+    auto trajectory = app.add_subcommand("trajectory", "Send a trajectory generated on this host: commands with its position and velocity, at a fixed frequency until interrupted");
+    trajectory->footer(
+        "The position is relative to where each motor is at the start, unless --absolute. "
+        "It ends with a command to stay at the last position with velocity 0. The commands "
+        "are sent by a MotorThread, which also reads a status from each motor in every "
+        "cycle: a following read prints those. The other "
+        "fields of the commands, and the mode if --mode is not given, are those of set if "
+        "it is also given, which then doesn't send a command of its own. The random wave "
+        "is noise with a flat spectrum in --band and nothing outside it, that stays "
+        "within the amplitude and repeats after 10 s or more. It fades in over half a second.");
+    trajectory->add_option("--frequency", trajectory_opts.frequency_hz, "Commands per second")->check(CLI::Range(0.1, 100000.))->capture_default_str();
+    auto trajectory_mode_option = trajectory->add_option("--mode", trajectory_mode, "Mode desired")->transform(CLI::CheckedTransformer(mode_map, CLI::ignore_case))->default_str("position");
+    trajectory->add_option("--wave", trajectory_opts.wave, "Trajectory shape")->transform(CLI::CheckedTransformer(trajectory_wave_map, CLI::ignore_case))->default_str("sine");
+    trajectory->add_option("--amplitude", trajectory_opts.amplitude, "Amplitude (rad), for random the largest position")->required();
+    trajectory->add_option("--wave-frequency", trajectory_opts.wave_frequency_hz, "Frequency of the wave in hz, or hz/s for chirp")->check(CLI::NonNegativeNumber)->capture_default_str();
+    trajectory->add_option("--band", trajectory_opts.band_hz, "Frequency range of the random wave in hz")->type_name("LOW HIGH")->expected(2)->capture_default_str();
+    trajectory->add_option("--seed", trajectory_opts.seed, "Another seed is another random wave")->capture_default_str();
+    trajectory->add_option("--bias", trajectory_opts.bias, "Position offset (rad)")->capture_default_str();
+    trajectory->add_flag("--absolute", trajectory_opts.absolute, "Positions are not relative to the position at the start");
+    trajectory->add_option("--duration", trajectory_opts.duration_s, "Stop after this many seconds")->check(CLI::NonNegativeNumber);
+    trajectory->add_flag("--fifo", trajectory_opts.fifo, "SCHED_FIFO for the sending thread, the default is SCHED_DEADLINE");
+    trajectory->add_option("--cpu", trajectory_opts.cpu, "Run the sending thread on this cpu only, not with SCHED_DEADLINE");
     auto read_option = app.add_subcommand("read", "Print data received from motor(s)");
     read_option->add_flag("-s,--timestamp-in-seconds", read_opts.timestamp_in_seconds, "Report motor timestamp as seconds since start and unwrap");
     read_option->add_flag("--poll", read_opts.poll, "Use poll before read");
@@ -746,7 +1017,7 @@ int _main(int argc, char** argv) {
         }
     }
 
-    if (*set && motors.size()) {
+    if (*set && !*trajectory && motors.size()) {
         m.set_commands(std::vector<Command>(motors.size(), command));
         std::cout << ANSI_BOLD << "Writing commands: \n"
                   << m.command_headers() << ANSI_RESET << std::endl
@@ -800,6 +1071,84 @@ int _main(int argc, char** argv) {
             }
         }
     }
+
+    std::unique_ptr<TrajectoryThread> trajectory_thread;
+    if (*trajectory) {
+        if (motors.size() == 0) {
+            std::cerr << "No motors connected" << std::endl;
+            return 1;
+        }
+        if (*read_option && read_opts.read_write_statistics) {
+            std::cerr << "trajectory can't be used with read --read-write-statistics, which sends commands too" << std::endl;
+            return 1;
+        }
+        if (*trajectory_mode_option || !*set || command.mode_desired == ModeDesired::OPEN) {
+            command.mode_desired = trajectory_mode;
+        }
+        try {
+            trajectory_prepare(trajectory_opts);
+        } catch (const std::runtime_error& e) {
+            std::cerr << e.what() << std::endl;
+            return 1;
+        }
+        std::vector<double> offsets(motors.size(), 0);
+        if (!trajectory_opts.absolute) {
+            auto statuses = m.read();
+            for (int i = 0; i < motors.size(); i++) {
+                offsets[i] = command.mode_desired == ModeDesired::JOINT_POSITION ? statuses[i].joint_position : statuses[i].motor_position;
+            }
+        }
+        trajectory_thread = std::make_unique<TrajectoryThread>(motors, trajectory_opts, command, offsets, user_space_driver);
+        if (!no_list) {
+            std::string wave_name;
+            for (auto& w : trajectory_wave_map) {
+                if (w.second == trajectory_opts.wave) {
+                    wave_name = w.first;
+                }
+            }
+            std::cout << ANSI_BOLD << "Trajectory: " << ANSI_RESET << wave_name << ", amplitude " << trajectory_opts.amplitude << ", ";
+            if (trajectory_opts.wave == TuningMode::RANDOM) {
+                std::cout << trajectory_opts.band_hz[0] << " to " << trajectory_opts.band_hz[1] << " hz in " << trajectory_opts.noise_w.size()
+                          << " sines, velocity up to " << trajectory_opts.noise_peak_velocity << ", repeats after " << trajectory_opts.noise_period_s << " s";
+            } else {
+                std::cout << trajectory_opts.wave_frequency_hz << (trajectory_opts.wave == TuningMode::CHIRP ? " hz/s" : " hz");
+            }
+            std::cout << ", mode " << MotorManager::mode_map.at(static_cast<ModeDesired>(command.mode_desired))
+                      << ", commands at " << trajectory_opts.frequency_hz << " hz, about position:";
+            for (int i = 0; i < motors.size(); i++) {
+                std::cout << " " << trajectory_opts.bias + offsets[i];
+            }
+            std::cout << std::endl;
+        }
+        trajectory_thread->start();
+        for (auto& e : trajectory_thread->setup_errors()) {
+            std::cerr << "trajectory thread: " << e << std::endl;
+        }
+    }
+    // stops the trajectory, if any, and says how it went
+    auto trajectory_finish = [&]() {
+        if (!trajectory_thread) {
+            return 0;
+        }
+        trajectory_thread->stop();
+        if (!no_list) {
+            std::cout << "Trajectory: " << trajectory_thread->count() << " commands in " << trajectory_thread->time_s() << " s, "
+                      << trajectory_thread->jitter_errors() << " periods off by more than 10 %, "
+                      << trajectory_thread->overruns() << " periods skipped" << std::endl;
+        }
+        int retval = 0;
+        for (int i = 0; i < motors.size(); i++) {
+            const uint32_t stale = trajectory_thread->stale()[i], write_failed = trajectory_thread->write_failed()[i];
+            if (stale || write_failed) {
+                std::cerr << "trajectory: " << motors[i]->name() << ": " << stale << " cycles without a new status, "
+                          << write_failed << " commands not written" << std::endl;
+            }
+            if (write_failed) {
+                retval = 1;
+            }
+        }
+        return retval;
+    };
 
     if (api_mode) {
         Keyboard k;
@@ -960,6 +1309,10 @@ int _main(int argc, char** argv) {
                 auto loop_start_time = start_time;
                 int64_t period_ns = static_cast<int64_t>(1e9 / read_opts.frequency_hz);
                 Statistics exec(100), period(100), hops(100 * m.motors().size());
+                if (trajectory_thread) {
+                    // the trajectory thread reads the motors, the statuses come from it
+                    read_opts.aread = read_opts.poll = read_opts.ppoll = read_opts.nonblock = false;
+                }
                 if (read_opts.nonblock) {
                     for (auto& m : m.motors()) {
                         m->set_nonblock();
@@ -982,7 +1335,7 @@ int _main(int argc, char** argv) {
                         }
                     }
 
-                    auto status = m.read();
+                    auto status = trajectory_thread ? trajectory_thread->statuses() : m.read();
                     auto exec_time = std::chrono::steady_clock::now();
 
                     if (*bits_option) {
@@ -1072,7 +1425,12 @@ int _main(int argc, char** argv) {
         std::cerr << e.what() << std::endl;
     }
 
-    return 0;
+    if (trajectory_thread && !*read_option && !api_mode && !*gdbserver) {
+        while (!signal_exit) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    return trajectory_finish();
 }
 
 int main(int argc, char** argv) {

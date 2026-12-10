@@ -1,12 +1,17 @@
 #!/bin/bash
 
-# Lets motor_util and eth2vcan open raw sockets (CAN, ethernet) without root.
+# Lets motor_util and eth2vcan open raw sockets (CAN, ethernet) without root, and
+# motor_util's realtime threads (trajectory, read --text, time_sync) have realtime
+# scheduling (cap_sys_nice: SCHED_DEADLINE, SCHED_FIFO) and lock their memory
+# (cap_ipc_lock: mlockall beyond the limit on locked memory).
 # Not every build installs both programs, and a missing capability is not a reason to
 # leave the package half installed.
-for program in motor_util eth2vcan; do
-    path=@CPACK_PACKAGING_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@/$program
+set_capabilities() {
+    path=@CPACK_PACKAGING_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@/$1
     if [ -e "$path" ]; then
-        setcap cap_net_raw+ep "$path" || echo "motor-realtime: could not set cap_net_raw on $path" >&2
+        setcap "$2+ep" "$path" || echo "motor-realtime: could not set $2 on $path" >&2
     fi
-done
+}
+set_capabilities motor_util cap_net_raw,cap_sys_nice,cap_ipc_lock
+set_capabilities eth2vcan cap_net_raw
 exit 0
