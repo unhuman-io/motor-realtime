@@ -51,6 +51,16 @@ jobs:
       with:
         name: artifacts-${{ matrix.distro }}
         path: artifacts_${{ matrix.distro }}.tgz
+    - name: Archive the programs for the test job
+      # The same file again, for the test job on the self-hosted runner: under a name
+      # that merge_artifacts does not merge and delete, so that job downloads this one
+      # build and not the programs of every build (about 260 MB, which its connection
+      # did not always manage within the time the job has).
+      if: matrix.distro == 'ubuntu-22.04'
+      uses: actions/upload-artifact@v7
+      with:
+        name: test-${{ matrix.distro }}
+        path: artifacts_${{ matrix.distro }}.tgz
     - name: make python_pub_sub example
       run: |
         cd example/python/pub_sub
@@ -310,7 +320,8 @@ jobs:
     steps:
     - uses: actions/download-artifact@v8
       with:
-        name: artifacts
+        # only the build that is tested, see where it is uploaded
+        name: test-${{ matrix.distro }}
     - name: test
       run: |
         ls
