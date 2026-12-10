@@ -304,11 +304,25 @@ class RequestLock {
  public:
     explicit RequestLock(int fd) :
         fd_(fd) {
-        while (fd_ >= 0 && ::flock(fd_, LOCK_EX) < 0) {
-            if (errno != EINTR) {
-                fd_ = -1;
+        if (fd_ < 0 || ::flock(fd_, LOCK_EX | LOCK_NB) == 0) {
+            return;
+        }
+        // Another program has it. Asked for again and again, not waited for in flock:
+        // that wait has no end if the other program is stopped where it has the lock
+        // (ctrl-z), and ctrl-c does not end it either.
+        const auto wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        const struct timespec pause = {0, 20 * 1000};
+        while (errno == EWOULDBLOCK || errno == EINTR) {
+            if (std::chrono::steady_clock::now() > wait_end) {
+                timed_out_ = true;
+                break;
+            }
+            ::nanosleep(&pause, nullptr);
+            if (::flock(fd_, LOCK_EX | LOCK_NB) == 0) {
+                return;
             }
         }
+        fd_ = -1;
     }
     ~RequestLock() {
         if (fd_ >= 0) {
@@ -318,10 +332,17 @@ class RequestLock {
     RequestLock(const RequestLock&) = delete;
     RequestLock& operator=(const RequestLock&) = delete;
     bool locked() const { return fd_ >= 0; }
+    // Another program kept the lock for longer than any request takes: there is none.
+    bool timed_out() const { return timed_out_; }
 
  private:
     int fd_;
+    bool timed_out_ = false;
 };
+
+static void say_lock_timed_out(const std::string& name) {
+    std::cerr << "CAN request lock /tmp/obot." << name << ".lock: another program has kept it for 1 s, going on without it" << std::endl;
+}
 
 // The file and the lock of an enumeration, for as long as this lives. One for all
 // the interfaces: a program can ask on all of them at once ("any").
@@ -329,7 +350,11 @@ class EnumLock {
  public:
     EnumLock() :
         fd_(MotorCAN::get_lock_requests() ? open_lock_file("can.enum") : -1),
-        lock_(fd_) {}
+        lock_(fd_) {
+        if (lock_.timed_out()) {
+            say_lock_timed_out("can.enum");
+        }
+    }
     ~EnumLock() {
         if (fd_ >= 0) {
             // which lets go of the lock as well
@@ -491,6 +516,12 @@ ssize_t MotorCAN::read() {
     // the lock until the next one.
     const bool exchange = send_read_request_ && !cmd_status_req_ && !nonblock_;
     const RequestLock lock(exchange ? fd_status_lock_ : -1);
+    if (lock.timed_out()) {
+        // not a second for every read: no lock from here on
+        say_lock_timed_out(dev_path_ + ":" + std::to_string(devnum_) + ".status");
+        ::close(fd_status_lock_);
+        fd_status_lock_ = -1;
+    }
     if (lock.locked()) {
         // What is here already are the requests of the programs that had their turn
         // and the answers to them, which this socket was given too. Without them the
@@ -543,8 +574,9 @@ ssize_t MotorCAN::read() {
         // what else has arrived is taken.
         int wait_ms = 0;
         if (current_timeout > 0 && !status_received) {
-            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(wait_end - std::chrono::steady_clock::now()).count();
-            wait_ms = left < 0 ? 0 : static_cast<int>(left) + 1;
+            // what is left, a part of a ms as a whole one
+            auto left_us = std::chrono::duration_cast<std::chrono::microseconds>(wait_end - std::chrono::steady_clock::now()).count();
+            wait_ms = left_us <= 0 ? 0 : static_cast<int>((left_us + 999) / 1000);
         }
         poll_result = ::poll(&tmp, 1, wait_ms /* ms */);
         if (poll_result > 0) {

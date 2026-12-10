@@ -119,7 +119,9 @@ the node sends an answer: the two frames destroy each other and are sent again, 
 a node that this happens to often enough leaves the bus until it is reset. 
 `motor_util` therefore takes turns with other programs, by a lock on a file in `/tmp` 
 for each request and the wait for its answer (also when it looks for the nodes). 
-That costs a read a few us. `--no-can-lock` leaves it out. A program that uses the 
+That costs a read a few us. `--no-can-lock` leaves it out. A program that does not 
+get the lock within 1 s (the one that has it is stopped, with ctrl-z for example) says 
+so and goes on without it. A program that uses the 
 library gets the lock with `MotorCAN::set_lock_requests(true)`, and it only helps 
 between programs that all have it.
 

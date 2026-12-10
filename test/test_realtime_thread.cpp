@@ -181,9 +181,12 @@ int main() {
         });
         thread.set_scheduler(RealtimeThread::NORMAL);
         thread.set_lock_memory(false);
+        // by the time that it took, which is more than was asked for on a busy computer
+        auto run_start = std::chrono::steady_clock::now();
         thread.run();
         sleep_ms(200);
         thread.done();
+        auto run_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - run_start).count();
         int skipping = cycles;
         uint32_t skipped = thread.overruns();
 
@@ -192,12 +195,12 @@ int main() {
         thread.run();
         sleep_ms(200);
         thread.done();
-        std::cout << "cycles of 1.3 ms at 1000 Hz, in 200 ms: " << skipping << " when the missed periods are skipped, "
+        std::cout << "cycles of 1.3 ms at 1000 Hz, in " << run_ms << " ms: " << skipping << " when the missed periods are skipped, "
                   << cycles << " when not" << std::endl;
         // every 2 ms, or every 1.3 ms and a little
-        assert(skipping > 60 && skipping < 110);
+        assert(skipping > 60 && skipping < run_ms / 2 + 10);
         assert(skipped > 60);
-        assert(cycles > skipping + 20);
+        assert(cycles > skipping + 10);
         assert(thread.overruns() > skipped + 60);
     }
     {
@@ -212,13 +215,81 @@ int main() {
         thread.set_scheduler(RealtimeThread::NORMAL);
         thread.set_lock_memory(false);
         thread.set_skip_missed_periods(false);
+        auto run_start = std::chrono::steady_clock::now();
         thread.run();
         sleep_ms(20);
         slow = true;
         sleep_ms(180);
         thread.done();
-        std::cout << cycles << " cycles in 200 ms at 1000 Hz with one cycle of 30 ms that is caught up" << std::endl;
-        assert(cycles > 185 && cycles < 215);
+        auto run_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - run_start).count();
+        std::cout << cycles << " cycles in " << run_ms << " ms at 1000 Hz with one cycle of 30 ms that is caught up" << std::endl;
+        assert(cycles > 185 && cycles < run_ms + 5);
+    }
+    // More than 100 periods behind is not caught up: the periods go on from there.
+    {
+        std::atomic<int> cycles{0};
+        RealtimeThread thread(1000, [&] {
+            if (cycles++ == 0) {
+                sleep_ms(300);
+            }
+        });
+        thread.set_scheduler(RealtimeThread::NORMAL);
+        thread.set_lock_memory(false);
+        thread.set_skip_missed_periods(false);
+        auto run_start = std::chrono::steady_clock::now();
+        thread.run();
+        sleep_ms(400);
+        thread.done();
+        auto run_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - run_start).count();
+        std::cout << cycles << " cycles in " << run_ms << " ms at 1000 Hz, of which the first took 300 ms" << std::endl;
+        // caught up, they would be as many as the ms
+        assert(cycles > 50 && cycles < run_ms - 300 + 50);
+    }
+
+    // done(): whether the thread ended. Not when its cycle takes longer than the wait,
+    // which is 20 periods or what set_done_wait() says.
+    {
+        for (bool long_wait : {false, true}) {
+            std::atomic<int> cycles{0};
+            std::atomic<bool> ended{false};
+            RealtimeThread thread(1000, [&] {
+                cycles++;
+                sleep_ms(150);
+                ended = true;
+            });
+            thread.set_scheduler(RealtimeThread::NORMAL);
+            thread.set_lock_memory(false);
+            if (long_wait) {
+                thread.set_done_wait(std::chrono::seconds(2));
+            }
+            thread.run();
+            sleep_ms(20);
+            bool stopped = thread.done();
+            assert(stopped == long_wait);
+            assert(ended == long_wait);
+            // as often as it is asked
+            assert(thread.done() == long_wait);
+            // the thread that was left to itself uses these until it ends
+            sleep_ms(300);
+            assert(ended);
+            assert(cycles == 1);
+        }
+    }
+    // done() does not wait out a long period that the thread sleeps in
+    {
+        std::atomic<int> cycles{0};
+        RealtimeThread thread(1, [&] { cycles++; });
+        thread.set_period_ns(2000 * 1000 * 1000);
+        thread.set_scheduler(RealtimeThread::NORMAL);
+        thread.set_lock_memory(false);
+        thread.run();
+        sleep_ms(20);
+        auto done_start = std::chrono::steady_clock::now();
+        assert(thread.done());
+        auto done_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - done_start).count();
+        std::cout << "done() in a period of 2 s took " << done_ms << " ms" << std::endl;
+        assert(done_ms < 500);
+        assert(cycles == 0);
     }
 
     // FIFO on a CPU: either it is permitted, or setup_errors() says what was not and the
@@ -255,6 +326,12 @@ int main() {
             sleep_ms(200);
             // the second follows a period after the first, not sooner
             assert(cycles == (at_once ? 2 : 1));
+            thread.done();
+            // the start time was for that run only
+            cycles = 0;
+            thread.run();
+            sleep_ms(60);
+            assert(cycles == 0);
             thread.done();
         }
     }

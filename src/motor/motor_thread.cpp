@@ -15,6 +15,8 @@ void MotorThread::init() {
             std::cout << m->name() << std::endl;
         }
     }
+    // the size of the motors already, for a post_init() that sets something in it
+    data_ = Data(motor_manager_.size());
     post_init();
     // 0: controller_dt_s stays 0 for that motor
     cpu_frequency_hz_.assign(motor_manager_.size(), 0);

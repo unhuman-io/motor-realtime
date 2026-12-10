@@ -47,7 +47,9 @@ class CStack {
             return false;
         }
         t = data_[n % size];
-        // not if it was written to while it was copied
+        // Not if it was written to while it was copied. The count is to be read after
+        // the copy: a processor may otherwise do the two in the other order (ARM).
+        std::atomic_thread_fence(std::memory_order_acquire);
         return holds(n);
     }
     // Sets every place to t, without counting as a push. For a T that has memory of its

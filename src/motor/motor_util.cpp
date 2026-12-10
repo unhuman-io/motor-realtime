@@ -435,11 +435,17 @@ class ReadThread : public MotorThread {
                bool user_space_driver) :
         MotorThread(1000, user_space_driver),
         opts_(opts) {
-        // the period is a uint32_t of nanoseconds
-        if (!(opts.frequency_hz >= .25)) {
-            throw RuntimeException("read --frequency: .25 hz or more");
+        // The period is a uint32_t of nanoseconds, a little over 4 s. For a lower
+        // frequency the thread reads a whole number of times as often, and one status
+        // of print_every() is printed.
+        if (!(opts.frequency_hz >= 1e-6)) {
+            throw RuntimeException("read --frequency: 1e-6 hz or more");
         }
-        set_period_ns(static_cast<uint32_t>(1e9 / opts.frequency_hz));
+        print_every_ = static_cast<uint32_t>(std::max(1., std::ceil(.25 / opts.frequency_hz)));
+        set_period_ns(static_cast<uint32_t>(1e9 / (opts.frequency_hz * print_every_)));
+        // A cycle that waits for motors that do not answer takes the timeout of each
+        // of them, which can be more than the 20 periods that done() waits otherwise.
+        set_done_wait(std::chrono::seconds(1));
         // SCHED_FIFO unless asked: a cycle here mostly waits for the motors to answer,
         // and SCHED_DEADLINE takes that wait out of the time it gives the thread. Over
         // CAN that cost a third of the cycles at 2000 hz.
@@ -474,7 +480,18 @@ class ReadThread : public MotorThread {
             }
         }
     }
-    ~ReadThread() { done(); }
+    ~ReadThread() {
+        if (!done()) {
+            // The thread is still in a read and uses this object and the motors:
+            // nothing can be destroyed under it. What is printed so far is kept.
+            std::cerr << "read: the thread did not end, a read does not return" << std::endl;
+            std::cout.flush();
+            fflush(nullptr);
+            std::_Exit(1);
+        }
+    }
+    // of the statuses that the thread reads, one of this many is for printing
+    uint32_t print_every() const { return print_every_; }
     // --ppoll: how often it did not get all the motors, and what it returned the last time
     uint32_t multipoll_errors() const { return multipoll_errors_; }
     int multipoll_error() const { return multipoll_error_; }
@@ -503,6 +520,7 @@ class ReadThread : public MotorThread {
 
  private:
     ReadOptions opts_;
+    uint32_t print_every_ = 1;
     std::atomic<uint32_t> multipoll_errors_{0};
     std::atomic<int> multipoll_error_{0};
 };
@@ -1424,6 +1442,7 @@ int _main(int argc, char** argv) {
                     read_thread = std::make_unique<ReadThread>(motors, read_opts, m.commands(), user_space_driver);
                     read_thread->init();
                     thread = read_thread.get();
+                    every = read_thread->print_every();
                 }
                 const auto& stack = thread->cstack();
                 // the number, in the stack, of the next status to print: the first new one

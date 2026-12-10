@@ -65,8 +65,8 @@ class RealtimeThread {
     // FIFO and NORMAL: the time that the periods are counted from; the first cycle is one
     // period after it. The default is the time that the thread starts. An earlier time
     // puts the first cycle sooner, for example one period after something that was done
-    // before run(). With a time more than a period back the thread starts behind: see
-    // set_skip_missed_periods() for what follows.
+    // before run(). With a time a period back or more, the first cycle is when the thread
+    // starts and the periods are counted from that. For the next run() only.
     void set_start_time(std::chrono::steady_clock::time_point start_time) {
         start_time_ = start_time;
         start_time_set_ = true;
@@ -77,7 +77,9 @@ class RealtimeThread {
     // default) leaves out the periods that were missed: the next cycle starts at the
     // next period, as a control loop wants. Without it no period is left out: the
     // cycles follow each other without a wait until they have caught up. That is for a
-    // thread that is to run as often as it can, up to its frequency.
+    // thread that is to run as often as it can, up to its frequency. More than 100
+    // periods behind (the program was stopped for a while) is not caught up: the
+    // periods are counted again from there.
     void set_skip_missed_periods(bool skip_missed_periods) { skip_missed_periods_ = skip_missed_periods; }
     void set_lock_memory(bool lock_memory) { lock_memory_ = lock_memory; }
     // An exception out of update() ends the thread, and as in any thread that ends the
@@ -85,9 +87,16 @@ class RealtimeThread {
     // tells, and rethrow_exception() throws it in the thread that asks.
     void set_keep_exception(bool keep_exception = true) { keep_exception_ = keep_exception; }
 
+    // done() waits this long for the cycle that the thread is in, or 20 periods if that
+    // is longer (the default).
+    void set_done_wait(std::chrono::nanoseconds done_wait) { done_wait_ = done_wait; }
+
     // Starts the thread and returns when it has set itself up.
     void run();
-    void done();
+    // Ends the thread: after the cycle that it is in, or at once if it sleeps. False if
+    // that cycle did not end in the time of set_done_wait(). The thread is then left
+    // to itself and still uses this object, which must not be destroyed under it.
+    bool done();
 
     // What the thread could not set up when it started (no permission for the scheduler,
     // memory not locked, ...), in words. Empty if all went well, and before run().
@@ -136,6 +145,8 @@ class RealtimeThread {
     int cpu_ = -1;
     double deadline_runtime_ = .9;
     bool start_time_set_ = false;
+    std::chrono::nanoseconds done_wait_{0};
+    bool left_running_ = false;
     bool skip_missed_periods_ = true;
     bool lock_memory_ = true;
     bool deadline_permissions_ = false;
