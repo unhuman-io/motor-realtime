@@ -18,6 +18,10 @@ void MotorThread::init() {
     // the size of the motors already, for a post_init() that sets something in it
     data_ = Data(motor_manager_.size());
     post_init();
+    if (data_.size() != motor_manager_.size()) {
+        // post_init() chose other motors
+        data_ = Data(motor_manager_.size());
+    }
     // 0: controller_dt_s stays 0 for that motor
     cpu_frequency_hz_.assign(motor_manager_.size(), 0);
     for (int i = 0; use_controller_dt_ && i < motor_manager_.size(); i++) {
@@ -40,8 +44,7 @@ void MotorThread::init() {
     }
     // From here on everything is the size of the motors, and the thread does not
     // allocate: not for data_, and not in the stack, which gets its memory here.
-    data_ = Data(motor_manager_.size());
-    cstack_.fill(data_);
+    cstack_.fill(Data(motor_manager_.size()));
     // the times of this first read as those of a cycle, for a program that uses it as one
     data_.time_start = std::chrono::steady_clock::now();
     data_.aread_time = data_.time_start;

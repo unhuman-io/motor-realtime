@@ -58,6 +58,37 @@ class TestThread : public MotorThread {
     }
 };
 
+// What post_init() sets in data_ is the size of the motors already, and is kept.
+class PostInitThread : public MotorThread {
+ public:
+    PostInitThread() :
+        MotorThread(1000) {}
+    const Data& data() const { return data_; }
+    std::atomic<int> size_in_post_init{-1};
+
+ protected:
+    void post_init() override {
+        size_in_post_init = data_.size();
+        for (int i = 0; i < data_.size(); i++) {
+            data_.controller_dt_s[i] = 10 + i;
+        }
+    }
+};
+
+static void test_post_init() {
+    PostInitThread thread;
+    thread.motor_manager().set_motors({std::make_shared<FlakyMotor>("a"), std::make_shared<FlakyMotor>("b")});
+    thread.set_fault_tolerant();
+    thread.set_no_controller_dt();
+    thread.init();
+    assert(thread.size_in_post_init == 2);
+    assert(thread.data().size() == 2);
+    assert(thread.data().controller_dt_s[0] == 10 && thread.data().controller_dt_s[1] == 11);
+    // the status of init() is in the stack
+    assert(thread.cstack().count() == 1);
+    assert(thread.cstack().top().size() == 2);
+}
+
 static void test_thread() {
     auto flaky = std::make_shared<FlakyMotor>("flaky");
     auto good = std::make_shared<FlakyMotor>("good");
@@ -209,6 +240,7 @@ static void test_exception() {
 int main() {
     test_thread();
     test_read_only();
+    test_post_init();
     test_exception();
     return 0;
 }

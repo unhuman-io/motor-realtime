@@ -194,6 +194,27 @@ void RealtimeThread::run_loop() {
     }
 }
 
+// Sleeps until the time, on CLOCK_MONOTONIC, which is what steady_clock is: that does
+// not depend on how the standard library implements sleep_until. In pieces, so that
+// done() does not wait out a long period: false if it was called.
+// Not for a time that has come already (a cycle after one that ran past its period,
+// when those are not skipped): that still lets go of the processor, and getting it
+// back took 50 us.
+bool RealtimeThread::sleep_until(std::chrono::steady_clock::time_point time) {
+    const std::chrono::milliseconds longest_sleep(50);
+    for (auto now = std::chrono::steady_clock::now(); time > now && !done_.load(); now = std::chrono::steady_clock::now()) {
+        auto wake_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::min(time, now + longest_sleep).time_since_epoch()).count();
+        struct timespec wake = {};
+        wake.tv_sec = wake_ns / 1000000000;
+        wake.tv_nsec = wake_ns % 1000000000;
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr);
+    }
+    return !done_.load();
+}
+
+// without skipping, the most periods behind that are caught up
+static const int most_caught_up = 100;
+
 void RealtimeThread::run_deadline(bool deadline_permissions) {
     auto next_time = std::chrono::steady_clock::now();
     start_time_ = next_time;
@@ -214,7 +235,12 @@ void RealtimeThread::run_deadline(bool deadline_permissions) {
         last_loop_start_time = loop_start_time;
         next_time += std::chrono::nanoseconds(period_ns_);
         if (!deadline_permissions) {
-            std::this_thread::sleep_until(next_time);
+            auto now = std::chrono::steady_clock::now();
+            if (now - next_time > most_caught_up * std::chrono::nanoseconds(period_ns_)) {
+                // too far behind to catch up (the program was stopped): on from here
+                next_time = now;
+            }
+            sleep_until(next_time);
         } else {
             sched_yield();
         }
@@ -225,10 +251,6 @@ void RealtimeThread::run_deadline(bool deadline_permissions) {
 // cycles after it.
 void RealtimeThread::run_periodic() {
     const std::chrono::nanoseconds period(period_ns_);
-    // a sleep is no longer than this, so that done() does not wait out a long period
-    const std::chrono::milliseconds longest_sleep(50);
-    // without skipping, the most periods behind that are caught up
-    const int most_caught_up = 100;
     const auto thread_start_time = std::chrono::steady_clock::now();
     if (!start_time_set_) {
         start_time_ = thread_start_time;
@@ -242,19 +264,7 @@ void RealtimeThread::run_periodic() {
     }
     auto last_loop_start_time = next_time - period;
     while (!done_.load()) {
-        // steady_clock is CLOCK_MONOTONIC; sleeping to an absolute time on it directly
-        // does not depend on how the standard library implements sleep_until.
-        // Not for a time that has come already (a cycle after one that ran past its
-        // period, when those are not skipped): that still lets go of the processor, and
-        // getting it back took 50 us.
-        for (auto now = std::chrono::steady_clock::now(); next_time > now && !done_.load(); now = std::chrono::steady_clock::now()) {
-            auto wake_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::min(next_time, now + longest_sleep).time_since_epoch()).count();
-            struct timespec wake = {};
-            wake.tv_sec = wake_ns / 1000000000;
-            wake.tv_nsec = wake_ns % 1000000000;
-            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr);
-        }
-        if (done_.load()) {
+        if (!sleep_until(next_time)) {
             break;
         }
         auto loop_start_time = std::chrono::steady_clock::now();

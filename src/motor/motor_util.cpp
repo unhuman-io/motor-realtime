@@ -346,6 +346,8 @@ class TrajectoryThread : public MotorThread {
             set_cpu(opts.cpu);
         }
         set_fault_tolerant();
+        // not used here, and without it init() asks the motors nothing through the text api
+        set_no_controller_dt();
         set_verbose(false);
         // motor_util has checked the versions already, as asked for
         motor_manager_.check_messages_version(Motor::MessagesCheck::NONE);
@@ -442,7 +444,8 @@ class ReadThread : public MotorThread {
             throw RuntimeException("read --frequency: 1e-6 hz or more");
         }
         print_every_ = static_cast<uint32_t>(std::max(1., std::ceil(.25 / opts.frequency_hz)));
-        set_period_ns(static_cast<uint32_t>(1e9 / (opts.frequency_hz * print_every_)));
+        // not less than 1 us: no motor answers faster, and 0 is no period
+        set_period_ns(std::max<uint32_t>(1000, static_cast<uint32_t>(1e9 / (opts.frequency_hz * print_every_))));
         // A cycle that waits for motors that do not answer takes the timeout of each
         // of them, which can be more than the 20 periods that done() waits otherwise.
         set_done_wait(std::chrono::seconds(1));
@@ -1466,6 +1469,8 @@ int _main(int argc, char** argv) {
 
                 Statistics exec(100), period(100), hops(100 * motors.size());
                 bool first = true;
+                // statuses were left out before this one: the time since the last is no period
+                bool after_gap = false;
                 std::chrono::steady_clock::time_point start_time, last_time;
                 // data: one cycle of the thread
                 auto print = [&](const Data& data) {
@@ -1491,7 +1496,7 @@ int _main(int argc, char** argv) {
                         auto last_exec = std::chrono::duration_cast<std::chrono::nanoseconds>(data.read_time - data.time_start).count();
                         auto last_start = std::chrono::duration_cast<std::chrono::nanoseconds>(data.time_start - start_time).count();
                         exec.push(last_exec);
-                        if (!first) {
+                        if (!first && !after_gap) {
                             period.push(std::chrono::duration_cast<std::chrono::nanoseconds>(data.time_start - last_time).count());
                         }
                         if (i > 100) {
@@ -1551,6 +1556,7 @@ int _main(int argc, char** argv) {
                         std::cout << std::endl;
                     }
                     first = false;
+                    after_gap = false;
                     last_time = data.time_start;
                 };
 
@@ -1562,9 +1568,13 @@ int _main(int argc, char** argv) {
                     while (static_cast<int32_t>(stack.count() - next) >= 0) {
                         if (!stack.read(next, data)) {
                             // So far behind that the stack no longer has it: on from the latest.
+                            // Counted as printed lines, and seen as if they were read:
+                            // the lines stay every that many statuses apart.
                             const uint32_t latest = stack.count();
-                            not_printed += latest - next;
+                            not_printed += (seen + (latest - next) + every - 1) / every - (seen + every - 1) / every;
+                            seen += latest - next;
                             next = latest;
+                            after_gap = true;
                             continue;
                         }
                         next++;

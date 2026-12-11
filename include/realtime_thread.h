@@ -46,7 +46,8 @@ class RealtimeThread {
     }
     // For periods that are not a whole number of Hz.
     void set_period_ns(uint32_t period_ns) {
-        period_ns_ = period_ns;
+        // not 0, which the periods that were missed are divided by
+        period_ns_ = period_ns > 0 ? period_ns : 1;
         max_jitter_ns_ = static_cast<uint32_t>(.1 * period_ns_);
     }
     uint32_t get_period_ns() const { return period_ns_; }
@@ -79,7 +80,8 @@ class RealtimeThread {
     // cycles follow each other without a wait until they have caught up. That is for a
     // thread that is to run as often as it can, up to its frequency. More than 100
     // periods behind (the program was stopped for a while) is not caught up: the
-    // periods are counted again from there.
+    // periods are counted again from there. DEADLINE where it is not permitted sleeps
+    // until each period and catches up in the same way.
     void set_skip_missed_periods(bool skip_missed_periods) { skip_missed_periods_ = skip_missed_periods; }
     void set_lock_memory(bool lock_memory) { lock_memory_ = lock_memory; }
     // An exception out of update() ends the thread, and as in any thread that ends the
@@ -130,6 +132,7 @@ class RealtimeThread {
     void run_deadline(bool deadline_permissions);
     void run_periodic();
     void run_loop();
+    bool sleep_until(std::chrono::steady_clock::time_point time);
     std::thread* thread_ = nullptr;
     uint32_t period_ns_;
     int32_t max_jitter_ns_;

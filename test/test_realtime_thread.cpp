@@ -275,21 +275,33 @@ int main() {
             assert(cycles == 1);
         }
     }
-    // done() does not wait out a long period that the thread sleeps in
-    {
+    // done() does not wait out a long period that the thread sleeps in. Nor with
+    // DEADLINE where that is not permitted, which has its first cycle at once and then
+    // sleeps (where it is permitted, the kernel holds the thread until the next period).
+    for (auto scheduler : {RealtimeThread::NORMAL, RealtimeThread::DEADLINE}) {
         std::atomic<int> cycles{0};
         RealtimeThread thread(1, [&] { cycles++; });
         thread.set_period_ns(2000 * 1000 * 1000);
-        thread.set_scheduler(RealtimeThread::NORMAL);
+        thread.set_scheduler(scheduler);
         thread.set_lock_memory(false);
         thread.run();
+        bool sleeps = scheduler == RealtimeThread::NORMAL || !thread.setup_errors().empty();
         sleep_ms(20);
         auto done_start = std::chrono::steady_clock::now();
-        assert(thread.done());
+        bool ended = thread.done();
         auto done_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - done_start).count();
-        std::cout << "done() in a period of 2 s took " << done_ms << " ms" << std::endl;
-        assert(done_ms < 500);
-        assert(cycles == 0);
+        std::cout << "done() in a period of 2 s took " << done_ms << " ms" << (sleeps ? "" : " with SCHED_DEADLINE") << std::endl;
+        if (sleeps) {
+            assert(ended);
+            assert(done_ms < 500);
+        }
+        assert(cycles == (scheduler == RealtimeThread::NORMAL ? 0 : 1));
+    }
+    // a period of 0 is not taken
+    {
+        RealtimeThread thread(1000, [] {});
+        thread.set_period_ns(0);
+        assert(thread.get_period_ns() == 1);
     }
 
     // FIFO on a CPU: either it is permitted, or setup_errors() says what was not and the

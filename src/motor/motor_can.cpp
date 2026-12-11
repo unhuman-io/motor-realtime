@@ -290,6 +290,9 @@ static int open_lock_file(const std::string& name) {
         if (fd >= 0) {
             // for every user, whatever the umask of the one that made it
             (void)!::fchmod(fd, 0666);
+        } else {
+            // another user's program made it in between
+            fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
         }
     }
     if (fd < 0) {
@@ -387,11 +390,24 @@ static bool read_enum(const std::string& ifname, uint32_t devnum,
         pollfd tmp = {};
         tmp.fd = fd;
         tmp.events = POLLIN;
-        if (::poll(&tmp, 1, timeout_ms) > 0 &&
-            ::read(fd, &frame, sizeof(frame)) > 0 &&
-            frame.len >= sizeof(response)) {
-            std::memcpy(&response, frame.data, sizeof(response));
-            result = true;
+        // Until the reply or the end of the time. Frames of other ids can be here: what
+        // came before the filter was set.
+        const auto wait_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const uint32_t enum_id = 0xf << 7 | devnum;
+        for (;;) {
+            auto left_us = std::chrono::duration_cast<std::chrono::microseconds>(wait_end - std::chrono::steady_clock::now()).count();
+            int wait_ms = left_us <= 0 ? 0 : static_cast<int>((left_us + 999) / 1000);
+            if (::poll(&tmp, 1, wait_ms) <= 0 || ::read(fd, &frame, sizeof(frame)) <= 0) {
+                break;
+            }
+            if (frame.can_id != enum_id) {
+                continue;
+            }
+            if (frame.len >= sizeof(response)) {
+                std::memcpy(&response, frame.data, sizeof(response));
+                result = true;
+            }
+            break;
         }
     }
     ::close(fd);
@@ -417,9 +433,6 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
         }
     }
     open();
-    if (lock_requests_) {
-        fd_status_lock_ = open_lock_file(dev_path_ + ":" + std::to_string(devnum_) + ".status");
-    }
     struct can_filter rfilter[1];
     rfilter[0].can_id = 3 << 7 | devnum_;
     rfilter[0].can_mask = 0x7FF | CAN_EFF_FLAG | CAN_RTR_FLAG;
@@ -454,6 +467,11 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
     std::to_chars(buffer + 2, buffer + 4, devnum_, 16);
     base_path_ = buffer;
 #endif
+    // last: nothing after it throws, and the destructor, which closes it, is not run
+    // for a constructor that throws
+    if (lock_requests_) {
+        fd_status_lock_ = open_lock_file(dev_path_ + ":" + std::to_string(devnum_) + ".status");
+    }
 }
 
 MotorCAN::~MotorCAN() {
