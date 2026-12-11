@@ -612,8 +612,8 @@ int _main(int argc, char** argv) {
     auto timestamp_frequency_option = read_option->add_option("--timestamp-frequency", read_opts.timestamp_frequency_hz, "Override timestamp frequency in hz");
     auto bits_option = read_option->add_option("--bits", read_opts.bits, "Process noise and display bits, ±3σ window 100 [experimental]")->type_name("NUM_SAMPLES RANGE")->expected(0, 2)->capture_default_str();
     app.add_flag("-l,--list", verbose_list, "Verbose list connected motors");
-    app.add_flag("-c,--check-messages-version", check_messages_version, "Check motor messages version")->type_name("TYPE")->transform(CLI::CheckedTransformer(messages_check_map, CLI::ignore_case))->expected(0, 1)->default_str("major");
-    app.add_flag("--no-list", no_list, "Do not list connected motors");
+    auto check_messages_version_option = app.add_flag("-c,--check-messages-version", check_messages_version, "Check motor messages version")->type_name("TYPE")->transform(CLI::CheckedTransformer(messages_check_map, CLI::ignore_case))->expected(0, 1)->default_str("major");
+    app.add_flag("--no-list", no_list, "Do not list connected motors. Motors given by address (--can INTERFACE:ID, --eth-l2 INTERFACE-MAC, --ips IP) are then not asked for their name and versions, and their messages version is not checked unless -c is given");
     app.add_flag("-v,--version", version, "Print version information");
     app.add_flag("--list-names-only", list_names, "Print only connected motor names");
     app.add_flag("--list-path-only", list_path, "Print only connected motor paths");
@@ -698,6 +698,11 @@ int _main(int argc, char** argv) {
         command.misc.gpio = 1;
     }
 
+    // Nothing is printed about the motors, so they need not be asked who they are, unless
+    // for the check of the messages version when that is asked for. (Not for read --csv,
+    // which sets no_list below: it is not the user's --no-list.)
+    const bool identify_motors = !no_list || (*check_messages_version_option && check_messages_version != Motor::MessagesCheck::NONE);
+
     if (*read_option && read_opts.csv) {
         read_opts.timestamp_in_seconds = true;
         read_opts.host_time = true;
@@ -731,6 +736,9 @@ int _main(int argc, char** argv) {
     }
 
     MotorManager m(user_space_driver, check_messages_version);
+    m.set_identify(identify_motors);
+    // with --ips and no ip, the motors of the json file that answer are the ones used
+    const bool identify_ips = identify_motors || (*ip_option && ips.empty());
     std::vector<std::shared_ptr<Motor>> motors;
     if (names.size()) {
         motors = m.get_motors_by_name(names, true, allow_simulated);
@@ -778,8 +786,11 @@ int _main(int argc, char** argv) {
             }
         }
 
+        m.set_identify(identify_ips);
         auto tmp_motors = m.get_motors_by_ip(ips, true, !no_print_unconnected, false, ip_aliases);
         motors.insert(motors.end(), tmp_motors.begin(), tmp_motors.end());
+        // for these only, not for the motors of the other options
+        m.set_identify(identify_motors);
     }
     if (*eth_l2_option) {
         std::vector<std::string> mac_aliases;
@@ -1059,7 +1070,12 @@ int _main(int argc, char** argv) {
                     std::cout << "(" << std::chrono::duration_cast<std::chrono::microseconds>(tend - tstart).count() << " us) ";
                 }
                 if (no_list) {
-                    std::cout << std::string_view(c, nbytes);
+                    // a motor that was not asked who it is may not be there at all
+                    if (nbytes < 0) {
+                        std::cerr << motor->name() << ": api_error" << std::endl;
+                    } else {
+                        std::cout << std::string_view(c, nbytes);
+                    }
                 } else {
                     if (nbytes < 0) {
                         std::cout << motor->name() << ": api_error" << std::endl;

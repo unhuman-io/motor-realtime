@@ -71,7 +71,10 @@ class UDPFile : public TextFile {
 
 class MotorIP : public Motor {
  public:
-    MotorIP(std::string address, std::string ip_alias = "") :
+    // identify: ask the motor who it is, which is also how it is found to be connected.
+    // Without, nothing is sent to it here, its description is empty but for the address
+    // (see Motor::identified()) and it counts as connected whether it is there or not.
+    MotorIP(std::string address, std::string ip_alias = "", bool identify = true) :
         realtime_communication_(parser_) {
 
         int n = address.find(":");
@@ -104,14 +107,14 @@ class MotorIP : public Motor {
         realtime_communication_.addr_ = addr_;
         realtime_communication_.fd_communication_lock_ = fd_communication_lock_;
         rx_thread_ = std::thread([this] { this->rx_data(); });
-        connected_ = connect();
+        connected_ = connect(identify);
     }
     virtual ~MotorIP();
 
     int create_communication_lock();
     virtual void set_timeout_ms(int timeout_ms) override;
     void open();
-    bool connect();
+    bool connect(bool identify = true);
     bool connected() const { return connected_; }
 
     std::string ip() const { return ip_; }

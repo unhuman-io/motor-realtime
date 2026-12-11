@@ -79,6 +79,12 @@ that output. The responses to commands below are all shown as if the command was
 run as `motor_util --no-list`, but `--no-list` was not shown below to reduced 
 clutter.
 
+With `--no-list`, motors that are given by address (`--can can0:5`, 
+`--eth-l2 eth0-MAC`, `--ips IP`) are also not asked for their name, versions and 
+serial number when they are opened, which makes the command faster. Their messages 
+version is then not checked, and a motor that is not there is only noticed when it 
+does not answer. Add `-c` to keep the questions and the check.
+
 ## Reading status
 By default at a frequency of 1000 Hz
 ```console

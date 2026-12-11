@@ -137,7 +137,8 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_devpath(std::vec
 void MotorManager::set_motors(std::vector<std::shared_ptr<Motor>> motors) {
     if (check_messages_version_) {
         for (auto& motor : motors) {
-            if (motor->check_messages_version(check_messages_version_) == false) {
+            // a motor that was not asked for its version cannot be checked
+            if (motor->identified() && motor->check_messages_version(check_messages_version_) == false) {
                 throw RuntimeException("Motor messages version mismatch " + motor->name() +
                                        ": " + motor->messages_version() + ", motor-realtime: " + MOTOR_MESSAGES_VERSION);
             }
@@ -183,8 +184,8 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_ip(std::vector<s
         if (ip_aliases.size() > i) {
             ip_alias = ip_aliases[i];
         }
-        futures[i] = std::async(std::launch::async, [&ip, ip_alias] {
-            std::shared_ptr<MotorIP> motor = std::make_shared<MotorIP>(ip, ip_alias);
+        futures[i] = std::async(std::launch::async, [&ip, ip_alias, identify = identify_] {
+            std::shared_ptr<MotorIP> motor = std::make_shared<MotorIP>(ip, ip_alias, identify);
             return motor;
         });
     }
@@ -214,10 +215,14 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_eth_l2(std::vect
     std::vector<std::shared_ptr<Motor>> m(interface_macs.size());
     std::vector<std::future<std::shared_ptr<MotorEthL2>>> futures(interface_macs.size());
     std::vector<std::string> new_interface_macs;
+    // whether to ask the motor who it is: always if it had to be found first
+    std::vector<uint8_t> identify;
     for (uint8_t i = 0; i < interface_macs.size(); i++) {
         std::string& interface_mac = interface_macs[i];
         if (int n = interface_mac.find(":"); n != std::string::npos) {
             new_interface_macs.emplace_back(interface_mac);
+            // a mac without its interface: the interfaces are tried to find it
+            identify.push_back(identify_ || interface_mac.find("-") == std::string::npos);
         } else if (int n = interface_mac.find("-"); n == std::string::npos) {
             // only interface or any given, broadcast 03:ff:ff:ff:ff:ff to enumerate all
             std::vector<std::string> additional_interface_macs = MotorEthL2::enumerate_eth_l2_devices(interface_mac);
@@ -226,17 +231,19 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_eth_l2(std::vect
                 ;
             } else {
                 new_interface_macs.insert(new_interface_macs.end(), additional_interface_macs.begin(), additional_interface_macs.end());
+                identify.resize(new_interface_macs.size(), true);
             }
         } else {
             new_interface_macs.emplace_back(interface_mac);
+            identify.push_back(true);
         }
     }
     futures.resize(new_interface_macs.size());
     m.resize(new_interface_macs.size());
     for (int i = 0; i < new_interface_macs.size(); i++) {
         std::string& interface_mac = new_interface_macs[i];
-        futures[i] = std::async(std::launch::async, [&interface_mac] {
-            return std::make_shared<MotorEthL2>(interface_mac);
+        futures[i] = std::async(std::launch::async, [&interface_mac, identify = static_cast<bool>(identify[i])] {
+            return std::make_shared<MotorEthL2>(interface_mac, identify);
         });
     }
     int j = 0;
@@ -266,6 +273,8 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_eth_l2(std::vect
 std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_can(std::vector<std::string> can_interfaces, bool connect, bool allow_simulated) {
     std::vector<std::shared_ptr<Motor>> m;
     std::vector<std::string> new_interfaces;
+    // whether to ask the node who it is: always if it had to be found first
+    std::vector<uint8_t> identify;
     for (std::string& interface : can_interfaces) {
         int n = interface.find(":");
         if (n == std::string::npos) {
@@ -275,13 +284,15 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_can(std::vector<std
                 ;
             } else {
                 new_interfaces.insert(new_interfaces.end(), additional_interfaces.begin(), additional_interfaces.end());
+                identify.resize(new_interfaces.size(), true);
             }
         } else {
             new_interfaces.emplace_back(interface);
+            identify.push_back(identify_);
         }
     }
-    for (std::string& interface : new_interfaces) {
-        m.emplace_back(std::make_shared<MotorCAN>(interface));
+    for (size_t i = 0; i < new_interfaces.size(); i++) {
+        m.emplace_back(std::make_shared<MotorCAN>(new_interfaces[i], identify[i]));
     }
     if (connect) {
         set_motors(m);

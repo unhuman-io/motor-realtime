@@ -358,6 +358,9 @@ class Motor : public MotorDescription {
         return fcntl(fd_, F_SETFL, fd_flags_ & ~O_NONBLOCK);
     }
     virtual void set_cmd_status_req() { cmd_status_req_ = true; }
+    // false for a motor that was opened without asking it who it is (its name, versions,
+    // serial number, ...): those are empty, and its messages version cannot be checked.
+    bool identified() const { return identified_; }
     bool is_nonblocking() const { return nonblock_; }
     virtual ssize_t aread() {
         int fcntl_error = fcntl(fd_, F_SETFL, fd_flags_ | O_NONBLOCK);
@@ -436,6 +439,7 @@ class Motor : public MotorDescription {
     bool nonblock_ = false;
     bool no_write_ = false;
     bool cmd_status_req_ = false;
+    bool identified_ = true;
     Status status_ = {};
     Command command_ = {};
     std::string attr_path_;

@@ -8,7 +8,9 @@ namespace obot {
 
 class MotorCAN : public Motor {
  public:
-    MotorCAN(std::string address);
+    // identify: ask the node who it is. Without, nothing is sent to the node here and
+    // its description is empty but for the address, see Motor::identified().
+    MotorCAN(std::string address, bool identify = true);
     virtual ~MotorCAN() {}
     void open();
     virtual ssize_t read() override;
