@@ -12,6 +12,7 @@
 #include <sched.h>
 #include <errno.h>
 
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <iostream>
@@ -80,27 +81,32 @@ void RealtimeThread::run() {
     exit_ = std::promise<void>();
     started_ = std::promise<void>();
     setup_errors_.clear();
+    failed_ = false;
+    exception_ = nullptr;
     thread_ = new std::thread([this] { thread_main(); });
     started_.get_future().wait();
 }
 
-void RealtimeThread::done() {
+bool RealtimeThread::done() {
     if (thread_ == nullptr) {
         // never started, or stopped already
-        return;
+        return !left_running_;
     }
     done_.store(true);
-    if (exit_.get_future().wait_for(std::chrono::nanoseconds(period_ns_) * 20) == std::future_status::timeout) {
+    const auto wait = std::max(std::chrono::nanoseconds(period_ns_) * 20, done_wait_);
+    if (exit_.get_future().wait_for(wait) == std::future_status::timeout) {
         std::cerr << "Difficulty stopping realtime thread" << std::endl;
         // It may be stuck in update(). A thread that is neither joined nor detached ends
         // the program when it is deleted.
         thread_->detach();
+        left_running_ = true;
     } else {
         thread_->join();
         //printf("Realtime thread joined\n");
     }
     delete thread_;
     thread_ = nullptr;
+    return !left_running_;
 }
 
 void RealtimeThread::jitter_error(int32_t time_jitter_ns) {
@@ -124,13 +130,14 @@ void RealtimeThread::setup() {
         attr.sched_priority = 0;
 
         attr.sched_policy = SCHED_DEADLINE;
-        attr.sched_runtime = period_ns_ * 9.0 / 10;
-        attr.sched_deadline = period_ns_ * 9.0 / 10;
+        attr.sched_runtime = period_ns_ * deadline_runtime_;
+        attr.sched_deadline = attr.sched_runtime;
         attr.sched_period = period_ns_;
 
         unsigned int flags = 0;
         if (sched_setattr(0, &attr, flags) < 0) {
-            failed("SCHED_DEADLINE not set, sleeping until each period instead");
+            failed("SCHED_DEADLINE with " + std::to_string(static_cast<int>(100 * deadline_runtime_ + .5)) +
+                   " % of a cpu not set, sleeping until each period instead");
         } else {
             deadline_permissions_ = true;
             if (debug_) {
@@ -164,18 +171,54 @@ void RealtimeThread::thread_main() {
     //printf("realtime thread started period_ns = %d, [%ld]\n", period_ns_, gettid());
     setup();
     started_.set_value();
-    if (scheduler_ == DEADLINE) {
-        run_deadline(deadline_permissions_);
+    if (keep_exception_) {
+        try {
+            run_loop();
+        } catch (...) {
+            exception_ = std::current_exception();
+            failed_ = true;
+        }
     } else {
-        run_periodic();
+        // not caught: what ends the program then shows where it was thrown
+        run_loop();
     }
     exit_.set_value();
     //printf("realtime thread finish [%ld]\n", gettid());
 }
 
+void RealtimeThread::run_loop() {
+    if (scheduler_ == DEADLINE) {
+        run_deadline(deadline_permissions_);
+    } else {
+        run_periodic();
+    }
+}
+
+// Sleeps until the time, on CLOCK_MONOTONIC, which is what steady_clock is: that does
+// not depend on how the standard library implements sleep_until. In pieces, so that
+// done() does not wait out a long period: false if it was called.
+// Not for a time that has come already (a cycle after one that ran past its period,
+// when those are not skipped): that still lets go of the processor, and getting it
+// back took 50 us.
+bool RealtimeThread::sleep_until(std::chrono::steady_clock::time_point time) {
+    const std::chrono::milliseconds longest_sleep(50);
+    for (auto now = std::chrono::steady_clock::now(); time > now && !done_.load(); now = std::chrono::steady_clock::now()) {
+        auto wake_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::min(time, now + longest_sleep).time_since_epoch()).count();
+        struct timespec wake = {};
+        wake.tv_sec = wake_ns / 1000000000;
+        wake.tv_nsec = wake_ns % 1000000000;
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr);
+    }
+    return !done_.load();
+}
+
+// without skipping, the most periods behind that are caught up
+static const int most_caught_up = 100;
+
 void RealtimeThread::run_deadline(bool deadline_permissions) {
     auto next_time = std::chrono::steady_clock::now();
     start_time_ = next_time;
+    start_time_set_ = false;
     auto last_loop_start_time = start_time_ - std::chrono::nanoseconds(period_ns_);
     while (!done_.load()) {
         auto loop_start_time = std::chrono::steady_clock::now();
@@ -192,7 +235,12 @@ void RealtimeThread::run_deadline(bool deadline_permissions) {
         last_loop_start_time = loop_start_time;
         next_time += std::chrono::nanoseconds(period_ns_);
         if (!deadline_permissions) {
-            std::this_thread::sleep_until(next_time);
+            auto now = std::chrono::steady_clock::now();
+            if (now - next_time > most_caught_up * std::chrono::nanoseconds(period_ns_)) {
+                // too far behind to catch up (the program was stopped): on from here
+                next_time = now;
+            }
+            sleep_until(next_time);
         } else {
             sched_yield();
         }
@@ -203,17 +251,21 @@ void RealtimeThread::run_deadline(bool deadline_permissions) {
 // cycles after it.
 void RealtimeThread::run_periodic() {
     const std::chrono::nanoseconds period(period_ns_);
-    start_time_ = std::chrono::steady_clock::now();
+    const auto thread_start_time = std::chrono::steady_clock::now();
+    if (!start_time_set_) {
+        start_time_ = thread_start_time;
+    }
+    // a start time that was given is for this run only
+    start_time_set_ = false;
     auto next_time = start_time_ + period;
-    auto last_loop_start_time = start_time_;
+    if (next_time < thread_start_time) {
+        // a start time a period back or more: the first cycle now, the periods from it
+        next_time = thread_start_time;
+    }
+    auto last_loop_start_time = next_time - period;
     while (!done_.load()) {
-        // steady_clock is CLOCK_MONOTONIC; sleeping to an absolute time on it directly
-        // does not depend on how the standard library implements sleep_until
-        auto wake_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(next_time.time_since_epoch()).count();
-        struct timespec wake = {};
-        wake.tv_sec = wake_ns / 1000000000;
-        wake.tv_nsec = wake_ns % 1000000000;
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr) == EINTR) {
+        if (!sleep_until(next_time)) {
+            break;
         }
         auto loop_start_time = std::chrono::steady_clock::now();
         wake_latency_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(loop_start_time - next_time).count();
@@ -228,11 +280,19 @@ void RealtimeThread::run_periodic() {
         next_time += period;
         auto now = std::chrono::steady_clock::now();
         overrun_ = now > next_time;
-        if (overrun_) {
+        if (overrun_ && skip_missed_periods_) {
             // skip the periods that were missed instead of running a burst to catch up
             auto missed = (now - next_time) / period + 1;
             next_time += missed * period;
             overruns_ += missed;
+        } else if (overrun_) {
+            // The periods stay as they are: the cycles from here follow each other
+            // without a wait until they are back on them.
+            overruns_++;
+            if (now - next_time > most_caught_up * period) {
+                // too far behind for that (the program was stopped): on from here
+                next_time = now;
+            }
         }
     }
 }
