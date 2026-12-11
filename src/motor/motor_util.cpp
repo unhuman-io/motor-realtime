@@ -430,7 +430,7 @@ int _main(int argc, char** argv) {
     // Nothing is printed about the motors, so they need not be asked who they are, unless
     // for the check of the messages version when that is asked for. (Not for read --csv,
     // which sets no_list below: it is not the user's --no-list.)
-    const bool identify_motors = !no_list || *check_messages_version_option;
+    const bool identify_motors = !no_list || (*check_messages_version_option && check_messages_version != Motor::MessagesCheck::NONE);
 
     if (*read_option && read_opts.csv) {
         read_opts.timestamp_in_seconds = true;
@@ -465,8 +465,9 @@ int _main(int argc, char** argv) {
     }
 
     MotorManager m(user_space_driver, check_messages_version);
+    m.set_identify(identify_motors);
     // with --ips and no ip, the motors of the json file that answer are the ones used
-    m.set_identify(identify_motors || (*ip_option && ips.empty()));
+    const bool identify_ips = identify_motors || (*ip_option && ips.empty());
     std::vector<std::shared_ptr<Motor>> motors;
     if (names.size()) {
         motors = m.get_motors_by_name(names, true, allow_simulated);
@@ -514,8 +515,11 @@ int _main(int argc, char** argv) {
             }
         }
 
+        m.set_identify(identify_ips);
         auto tmp_motors = m.get_motors_by_ip(ips, true, !no_print_unconnected, false, ip_aliases);
         motors.insert(motors.end(), tmp_motors.begin(), tmp_motors.end());
+        // for these only, not for the motors of the other options
+        m.set_identify(identify_motors);
     }
     if (*eth_l2_option) {
         std::vector<std::string> mac_aliases;
