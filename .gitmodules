@@ -8,3 +8,6 @@
 [submodule "3rdparty/obot-protocol"]
 	path = 3rdparty/obot-protocol
 	url = ../obot-protocol
+[submodule "3rdparty/pybind11-legacy"]
+	path = 3rdparty/pybind11-legacy
+	url = https://github.com/pybind/pybind11
