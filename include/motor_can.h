@@ -11,7 +11,7 @@ class MotorCAN : public Motor {
     // identify: ask the node who it is. Without, nothing is sent to the node here and
     // its description is empty but for the address, see Motor::identified().
     MotorCAN(std::string address, bool identify = true);
-    virtual ~MotorCAN() {}
+    virtual ~MotorCAN();
     void open();
     virtual ssize_t read() override;
     virtual ssize_t write() override;
@@ -44,9 +44,27 @@ class MotorCAN : public Motor {
     static void set_default_timeout_ms(uint32_t timeout_ms) { timeout_ms_ = timeout_ms; }
     static uint32_t get_default_timeout_ms() { return timeout_ms_; }
 
+    // A node answers a request for its status, and one for its description, with a
+    // frame of the same CAN id as the request. Two programs that ask one node at the
+    // same time can so send a request while the node sends an answer: the two frames
+    // start together, destroy each other and are sent again, and a node that this
+    // happens to often enough leaves the bus.
+    // With this, set before the nodes are looked for, a request and the wait for its
+    // answer are one exchange that programs take turns at, by a lock on a file in /tmp:
+    // one for enumerate_can_devices() and the description of a node, and one per node
+    // for read(). It is off unless set: it costs a read() a few system calls, and the
+    // wait for another program's exchange.
+    // It only helps between programs that all set it, and not for a read() that does
+    // not wait for its answer (set_nonblock()) or sends no request
+    // (set_cmd_status_req(), aread()).
+    static void set_lock_requests(bool lock_requests) { lock_requests_ = lock_requests; }
+    static bool get_lock_requests() { return lock_requests_; }
+
  private:
     std::string intf_;
     static uint32_t timeout_ms_;
+    static bool lock_requests_;
+    int fd_status_lock_ = -1;
     bool send_read_request_ = true;
 };
 

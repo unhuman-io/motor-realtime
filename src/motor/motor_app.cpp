@@ -95,12 +95,11 @@ int MotorApp::run() {
             break;
         }
         Data data = cstack.top();
-        std::vector<MotorStatus> statuses(data.statuses, data.statuses + motor_manager.size());
-        std::vector<MotorCommand> commands(data.commands, data.commands + motor_manager.size());
-        file << data.time_start.time_since_epoch().count() << ", " << commands << statuses << std::endl;
+        file << data.time_start.time_since_epoch().count() << ", " << data.commands << data.statuses << std::endl;
 
-        int32_t count = data.commands[0].host_timestamp;
-        int32_t count_received = data.statuses[0].host_timestamp_received;
+        // there may be no motor
+        int32_t count = data.size() > 0 ? data.commands[0].host_timestamp : 0;
+        int32_t count_received = data.size() > 0 ? data.statuses[0].host_timestamp_received : 0;
 
         if (i % 500 == 0) {
             auto last_exec = std::chrono::duration_cast<std::chrono::nanoseconds>(data.last_time_end - data.last_time_start).count();

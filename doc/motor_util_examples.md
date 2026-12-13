@@ -94,6 +94,45 @@ mcu_timestamp0, host_timestamp_received0, motor_position0, joint_position0, iq0,
  349382901, 0,  0.00000,  0.00000, -0.53306,  0.00000, 0, 0.00000, 349386072, 349369072, 
  ...
 ```
+The statuses are read by a realtime thread (`MotorThread`) and printed by the rest of 
+the program, so a slow terminal or file does not change when the motors are read. If 
+the printing falls about 100 statuses behind, the ones it did not get to are left out 
+and a message at the end says how many. 
+The thread asks for realtime scheduling (SCHED_FIFO) and locks its memory, for which 
+`motor_util` needs the capabilities described under [Trajectory](#trajectory). Without 
+them it says so and runs with ordinary scheduling. `--cpu` keeps the thread on one cpu, 
+see [Performance](#performance) for which. `--scheduler normal` is ordinary scheduling 
+by choice, and `--scheduler deadline` is SCHED_DEADLINE, which reads less often than 
+asked when the motors take a large part of the period to answer. 
+With deadline the thread may run for `--deadline-runtime` of each period, .9 if not 
+given. The kernel refuses a part that its cpus have no room for ("Device or resource 
+busy"), which happens in a cpuset of one slow cpu: `--deadline-runtime .5` fits there. 
+At a `--frequency` that the motors can't answer at, the reads follow each other as 
+fast as the answers come. 
+With `trajectory`, `read` prints the statuses that the trajectory thread reads: all of 
+them, or every few to come near `--frequency`.
+
+### More than one program on a CAN node
+A node answers a request for its status with a frame of the same CAN id as the 
+request. If two programs ask one node at the same time, a request can go out while 
+the node sends an answer: the two frames destroy each other and are sent again, and 
+a node that this happens to often enough leaves the bus until it is reset. 
+`motor_util` therefore takes turns with other programs, by a lock on a file in `/tmp` 
+for each request and the wait for its answer (also when it looks for the nodes). 
+That costs a read a few us. `--no-can-lock` leaves it out. A program that does not 
+get the lock within 1 s (the one that has it is stopped, with ctrl-z for example) says 
+so and goes on without it. A program that uses the 
+library gets the lock with `MotorCAN::set_lock_requests(true)`, and it only helps 
+between programs that all have it.
+
+The lock has no order and no priority:
+- A program that reads as fast as the node answers (`--frequency` above what the bus 
+gives) takes the lock again right away, so another program gets few turns, and none 
+if both run `--scheduler fifo` on the same `--cpu`. At a frequency that the bus keeps 
+up with, every program gets its rate.
+- A program holds the lock until it has its answer. One with ordinary scheduling on a 
+busy computer can be kept off its cpu for milliseconds at that point, and a realtime 
+program that asks the same node waits as long.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
@@ -105,8 +144,8 @@ mcu_timestamp0, host_timestamp_received0, motor_position0, joint_position0, iq0,
 ### Reading to csv
 Using the `--csv` option above provides a csv readable format that is output to the 
 terminal. This can be redirected to a file, or printed and redirected to a file using 
-`tee`. Using tee is also sometimes helpful just in order to provide a buffer that prevents
-file writes from blocking the process.
+`tee`. A file that is slow to write no longer delays the reads, see above, but a buffer 
+like the one of `tee` still helps the printing to keep up.
 ```console
 $ motor_util read --csv > data.csv
 $ motor_util read --csv | tee data.csv
@@ -264,6 +303,23 @@ Next pinning to a specific cpu core is also useful in that by default the proces
 will move between cores and cause some latency during that process
 ```console
 $ sudo taskset -c 11 chrt -f 99 motor_util read --read-write-statistics
+```
+The reads and writes are in a thread of `motor_util` that asks for SCHED_FIFO itself, 
+see [Reading status](#reading-status), and `--cpu 11` keeps that thread on a cpu as 
+`taskset` does the program here. Neither needs `sudo` if `motor_util` has its 
+capabilities.
+
+The cpu to choose is the one that handles the interrupt of the interface the motors 
+are on. Each read waits for the motors to answer, and the answer arrives as that 
+interrupt: a thread on another cpu is then woken on a cpu that has gone idle 
+meanwhile, which takes longer and not always the same time. With a motor on a PCI CAN 
+interface, 10000 reads per second were asked for: 3000 a second came unpinned, with 
+50 us of jitter, and 3300 with 10 to 20 us on the cpu of the interrupt.
+```console
+$ # the cpu that handles the interrupt of can0 (PCI), or see /proc/interrupts
+$ cat /proc/irq/$(cat /sys/class/net/can0/device/irq)/effective_affinity_list
+13
+$ motor_util --can can0 read --statistics --frequency 10000 --cpu 13
 ```
 It also may make sense to isolate that cpu core or your system so that other processes 
 can't run on it unless specifically requested to. This is done the the Linux 
