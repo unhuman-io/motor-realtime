@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.9)
+cmake_minimum_required(VERSION 3.10)
 project(motor-realtime)
 include(GNUInstallDirs)
 enable_testing()
@@ -12,17 +12,25 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "usb_rt_driver")
 execute_process(
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     COMMAND bash -c "git describe --dirty --always"
-    OUTPUT_VARIABLE GIT_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+    OUTPUT_VARIABLE GIT_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 execute_process(
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     COMMAND bash -c "git rev-list ${VERSION_MAJOR}.${VERSION_MINOR}.. --count"
     OUTPUT_VARIABLE GIT_REV OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-if(${GIT_REV})
+if(GIT_REV)
     set(CPACK_PACKAGE_VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${GIT_REV}")
+elseif(SKBUILD_PROJECT_VERSION)
+    # Without the git history, in a build of the Python package from its source
+    # archive: the version that the archive has (wheel/motor_realtime_version.py).
+    set(CPACK_PACKAGE_VERSION "${SKBUILD_PROJECT_VERSION}")
 else()
     set(CPACK_PACKAGE_VERSION "${VERSION_MAJOR}.${VERSION_MINOR}")
 endif()
-set(VERSION "${CPACK_PACKAGE_VERSION}.${GIT_VERSION}")
+if(GIT_VERSION)
+    set(VERSION "${CPACK_PACKAGE_VERSION}.${GIT_VERSION}")
+else()
+    set(VERSION "${CPACK_PACKAGE_VERSION}")
+endif()
 message("VERSION " ${VERSION})
 set(CPACK_OUTPUT_FILE_PREFIX packages)
 EXECUTE_PROCESS( COMMAND uname -m COMMAND tr -d '\n' OUTPUT_VARIABLE ARCH)

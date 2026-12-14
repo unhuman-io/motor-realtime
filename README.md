@@ -50,12 +50,14 @@ $ python -c "import motor; print(motor.MotorManager().get_connected_motors())"
 CI builds wheels for Python 3.10 to 3.14 on x86_64 and aarch64 (glibc 2.17 or newer, so also
 Ubuntu 18.04 on a Jetson Nano) and adds them to the
 [release of the branch](https://github.com/unhuman-io/motor-realtime/releases), from where
-they install without a compiler:
+they install without a compiler (`--no-index`: from there only, the package is not on PyPI):
 ```console
-$ pip install motor-realtime --find-links https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop
+$ pip install --no-index motor-realtime --find-links https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop
 ```
 The wheels use the host's libudev. They are built without `SYSFS_REOPEN_AFTER_EMPTY_READ`,
 which the text api over USB needs on Linux before 4.10.
+
+### motor_usbmon
 
 `motor_usbmon` is a tool for reading USB traffic to and from the motor controllers. 
 It uses the Linux kernel usbmon modules for getting the traffic data and `motor_usbmon` 

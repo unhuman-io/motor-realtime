@@ -26,24 +26,26 @@ if(BUILD_PYTHON_API)
     # and Debian buster do not have, while 2.11 does not know Python 3.13 and later
     # officially. The Python is the one the module is built for: the interpreter given to
     # the build (Python_EXECUTABLE and its older spellings), else python3.
+    # (Not in PYBIND11_PYTHON_VERSION, which is pybind11's own: set, it asks for that
+    # version of Python.)
     set(PYBIND11_DIR pybind11)
     if(CMAKE_VERSION VERSION_LESS 3.15)
         set(PYBIND11_DIR pybind11-legacy)
         set(PYBIND11_WHY "CMake ${CMAKE_VERSION}")
     else()
-        set(PYBIND11_PYTHON "python3")
+        set(MOTOR_PYTHON "python3")
         foreach(given Python_EXECUTABLE Python3_EXECUTABLE PYTHON_EXECUTABLE)
             if(${given})
-                set(PYBIND11_PYTHON "${${given}}")
+                set(MOTOR_PYTHON "${${given}}")
                 break()
             endif()
         endforeach()
         execute_process(
-            COMMAND ${PYBIND11_PYTHON} -c "import sys; print('%d.%d' % sys.version_info[:2])"
-            OUTPUT_VARIABLE PYBIND11_PYTHON_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        if(PYBIND11_PYTHON_VERSION AND PYBIND11_PYTHON_VERSION VERSION_LESS 3.9)
+            COMMAND ${MOTOR_PYTHON} -c "import sys; print('%d.%d' % sys.version_info[:2])"
+            OUTPUT_VARIABLE MOTOR_PYTHON_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(MOTOR_PYTHON_VERSION AND MOTOR_PYTHON_VERSION VERSION_LESS 3.9)
             set(PYBIND11_DIR pybind11-legacy)
-            set(PYBIND11_WHY "Python ${PYBIND11_PYTHON_VERSION}")
+            set(PYBIND11_WHY "Python ${MOTOR_PYTHON_VERSION}")
         endif()
     endif()
     if(PYBIND11_WHY)

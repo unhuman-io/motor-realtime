@@ -346,6 +346,22 @@ jobs:
           ./artifacts_*.tgz
           ./wheels/*.whl
         tag: ${{ github.ref_name }}
+    - name: remove the wheels of earlier versions from the release
+      # The releaser replaces a file of the same name, which the packages have from one
+      # push to the next. A wheel has its version in its name, so each push would add
+      # ten more, up to the 1000 files that a release can hold, and pip takes the highest
+      # version it finds there. After the new ones are up: there is no time without wheels.
+      if: steps.newest.outputs.newest == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name | select(endswith(".whl"))' |
+        while read -r asset; do
+          if [ ! -e "wheels/$asset" ]; then
+            echo "removing $asset"
+            gh release delete-asset "${{ github.ref_name }}" "$asset" --repo "${{ github.repository }}" --yes
+          fi
+        done
 
   test:
     timeout-minutes: 10

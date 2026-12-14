@@ -4,7 +4,8 @@
 # CI builds wheels for x86_64 and aarch64 (.github/workflows/ccpp.yml, job wheels) and adds
 # them to the release of the branch. Needs libudev at run time, as the programs do.
 [build-system]
-requires = ["scikit-build-core>=0.10"]
+# 0.11: the first that knows license as an expression and license-files (PEP 639)
+requires = ["scikit-build-core>=0.11"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -14,7 +15,8 @@ description = "Python interface to obot motor drivers: the motor module of motor
 readme = "README.md"
 requires-python = ">=3.8"
 license = "Unlicense"
-license-files = ["UNLICENSE.txt", "LICENSE-subcomponents.txt", "NOTICE.txt"]
+# pybind11's is of the code that is compiled into the module
+license-files = ["UNLICENSE.txt", "LICENSE-subcomponents.txt", "NOTICE.txt", "3rdparty/pybind11/LICENSE"]
 classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: C++",
@@ -37,6 +39,10 @@ wheel.packages = []
 
 [tool.scikit-build.cmake.define]
 BUILD_PYTHON_API = "ON"
+# pybind11 finds the Python that scikit-build-core gives the build (Python_EXECUTABLE),
+# with CMake's FindPython. Without this, pybind11 2.11 looks for a python and its
+# library on its own, and pybind11 3 says that it would like to be told.
+PYBIND11_FINDPYTHON = "ON"
 BUILD_SHARED_LIBS = "OFF"
 INSTALL_MOTOR_EMBEDDED = "OFF"
 INSTALL_COMPLETION = "OFF"
