@@ -36,14 +36,87 @@ Motor::Motor(std::string dev_path) {
     udev_unref(udev);
     open();
 
+    read_description(false);
+}
+
+Motor::~Motor() { close(); }
+
+bool Motor::read_description(bool all, bool messages_version_needed) {
     messages_version_ = operator[]("messages_version").get();
+    if (messages_version_needed && messages_version_ == "") {
+        return false;
+    }
+    if (all) {
+        name_ = operator[]("name").get();
+        version_ = operator[]("version").get();
+    }
     board_name_ = operator[]("board_name").get();
     board_rev_ = operator[]("board_rev").get();
     board_num_ = operator[]("board_num").get();
     config_ = operator[]("config").get();
+    if (all) {
+        serial_number_ = operator[]("serial").get();
+    }
+    return true;
 }
 
-Motor::~Motor() { close(); }
+int LockFile::open_file(const std::string& path) {
+    // Without O_CREAT first: in /tmp the kernel refuses that for the file of another
+    // user (fs.protected_regular), also when the file lets everyone in.
+    int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        fd = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+        if (fd >= 0) {
+            // for every user, whatever the umask of the one that made it
+            (void)!::fchmod(fd, 0666);
+        } else {
+            // another user's program made it in between
+            fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        }
+    }
+    return fd;
+}
+
+LockFile::LockFile(const std::string& name) :
+    path_("/tmp/obot." + name + ".lock") {
+    fd_ = open_file(path_);
+    if (fd_ < 0) {
+        throw RuntimeException("Error opening lock file " + path_ + ": " + std::to_string(errno) + ": " + strerror(errno));
+    }
+}
+
+LockFile::~LockFile() {
+    if (fd_ >= 0) {
+        ::close(fd_);
+    }
+}
+
+// what to say about a lock that could not be had or let go of
+static void lock_error(const std::string& what, const std::string& path, int fd, const std::string& locked) {
+    std::cerr << "error " << what << " " << path;
+    pid_t pid;
+    if (get_lock_pid(fd, &pid) == 0) {
+        std::cerr << ", " << locked << " by process: " << pid;
+    }
+    std::cerr << std::endl;
+}
+
+int LockFile::lock() {
+    // the first byte: the descriptor is at the start of the file, where it was opened
+    int err = lockf(fd_, F_LOCK, 1);
+    if (err) {
+        lock_error("locking", path_, fd_, "already locked");
+    }
+    return err;
+}
+
+int LockFile::unlock() {
+    int err = lockf(fd_, F_ULOCK, 0);
+    if (err) {
+        lock_error("unlocking", path_, fd_, "locked");
+    }
+    return err;
+}
 
 std::string Motor::get_fast_log() {
     std::string s_read, s_out;
@@ -159,6 +232,97 @@ int Motor::get_timeout_ms() const {
 }
 
 TextFile::~TextFile() {}
+
+void TextFile::lock_fd(int fd) {
+    ::lseek(fd, 0, SEEK_SET);
+    if (lockf(fd, F_LOCK, 0) < 0) {
+        throw RuntimeErrnoException("error locking");
+    }
+}
+
+void TextFile::unlock_fd(int fd) {
+    ::lseek(fd, 0, SEEK_SET);
+    if (lockf(fd, F_ULOCK, 0) < 0) {
+        throw RuntimeErrnoException("error unlocking");
+    }
+}
+
+ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+    lock_exchange();
+    ssize_t retval;
+    try {
+        retval = write_packet(data_out, length_out);
+        if (retval >= 0) {
+            retval = read_response(data_in, length_in);
+        }
+    } catch (...) {
+        // not kept by the error that goes on from here: another program would wait
+        // for it until this one ends
+        try {
+            unlock_exchange();
+        } catch (...) {
+        }
+        throw;
+    }
+    unlock_exchange();
+    return retval;
+}
+
+ssize_t TextFile::read_response(char* data, unsigned int length, unsigned int more_timeout_ms) {
+    ssize_t retval = read_packet(data, length, more_timeout_ms, false);
+    const ssize_t header_size = sizeof(APIControlPacket);
+    if (!control_packets_ || retval < header_size || data[0] != 0) {
+        // text, or no packet
+        return retval;
+    }
+    APIControlPacket packet;
+    std::memcpy(&packet, data, header_size);
+    if (packet.type == TIMEOUT_REQUEST && retval == header_size) {
+        // the answer takes longer than usual: it is what comes next
+        return read_response(data, length, more_timeout_ms + packet.timeout_request.timeout_us / 1000);
+    }
+    if (packet.type != LONG_PACKET) {
+        return retval;
+    }
+
+    // A long answer: each packet has this header, with the length of the whole and the
+    // number of the packet, and a part of the answer after it.
+    const unsigned int total_length = packet.long_packet.total_length;
+    uint16_t packet_number = packet.long_packet.packet_number;
+    if (total_length > length) {
+        // too long
+        return -EINVAL;
+    }
+    // A packet can be longer than its part (a CAN FD frame has only some lengths): no
+    // more than the whole is taken.
+    unsigned int received = std::min<unsigned int>(retval - header_size, total_length);
+    std::memmove(data, data + header_size, received);
+    // the later packets are read here, not to data: their headers have no room at its end
+    char buf[MAX_API_LONG_DATA_SIZE];
+    while (received < total_length) {
+        retval = read_packet(buf, std::min<unsigned int>(length, sizeof(buf)), more_timeout_ms, true);
+        if (retval <= 0) {
+            return retval;
+        }
+        if (retval < header_size) {
+            std::cerr << "Error: expected long packet, got " << retval << " bytes" << std::endl;
+            return -EINVAL;
+        }
+        std::memcpy(&packet, buf, header_size);
+        if (packet.type != LONG_PACKET) {
+            std::cerr << "Error: expected long packet, got " << static_cast<int>(packet.type) << std::endl;
+            return -EINVAL;
+        }
+        if (packet.long_packet.packet_number != ++packet_number) {
+            std::cerr << "Error: expected packet number " << packet_number << ", got " << packet.long_packet.packet_number << std::endl;
+            return -EINVAL;
+        }
+        const unsigned int count = std::min<unsigned int>(retval - header_size, total_length - received);
+        std::memcpy(data + received, buf + header_size, count);
+        received += count;
+    }
+    return received;
+}
 
 // Linux before 4.10: an empty reply (an unknown name, a value that is an empty string)
 // leaves the sysfs file at its end, and seeking back to the start does not undo that when

@@ -27,6 +27,14 @@
 
 namespace obot {
 
+// The text api of a motor: a request is written and its answer read.
+//
+// A transport (usb, can, ethernet, udp) gives the four functions below that move one
+// packet and take the lock, and TextFile makes the exchange of them, the same for all:
+// exchange() is a request and its answer under the lock, and read_response() is the
+// answer, which the motor may send as control packets (APIControlPacket: more time
+// asked for, or a long answer in several packets). A request that is longer than a
+// packet would be split here too, in exchange().
 class TextFile {
  public:
     virtual ~TextFile();
@@ -44,6 +52,32 @@ class TextFile {
         std::string s_out(str_in, s);
         return s_out;
     }
+
+ protected:
+    // One packet of a request that the motor answers. The count written, or negative.
+    virtual ssize_t write_packet(const char* /* data */, unsigned int /* length */) { return 0; }
+    // One packet from the motor, at most length bytes of it to data: the count, 0 or
+    // negative if there is none, as the transport has it (some throw).
+    // more_timeout_ms: to wait that much longer than usual, the motor asked for it.
+    // continued: the packet is a later one of a long answer.
+    virtual ssize_t read_packet(char* /* data */, unsigned int /* length */, unsigned int /* more_timeout_ms */, bool /* continued */) { return 0; }
+    // The lock of other programs for an exchange.
+    virtual void lock_exchange() {}
+    virtual void unlock_exchange() {}
+
+    // The answer to a request: the count of bytes in data, or what read_packet() gave
+    // if that was no packet, or -EINVAL for an answer that is longer than length or
+    // whose packets do not follow each other.
+    ssize_t read_response(char* data, unsigned int length, unsigned int more_timeout_ms = 0);
+    // A request and its answer, with the lock: unlocked again also when a transport throws.
+    ssize_t exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
+    // false for a transport whose packets are not looked at for control packets:
+    // read_response() is then one read_packet().
+    bool control_packets_ = true;
+    // The lock for an exchange on a device file that is its own lock (usb): the whole
+    // file, by lockf. They throw if that fails.
+    static void lock_fd(int fd);
+    static void unlock_fd(int fd);
 };
 
 class SimulatedTextFile : public TextFile {
@@ -64,6 +98,8 @@ class SimulatedTextFile : public TextFile {
 class SysfsFile : public TextFile {
  public:
     SysfsFile(std::string path) {
+        // the kernel driver has made the answer of the motor's control packets
+        control_packets_ = false;
         path_ = path;
         fd_ = ::open(path_.c_str(), O_RDWR);
         if (fd_ < 0) {
@@ -78,21 +114,16 @@ class SysfsFile : public TextFile {
     }
     // locked/blocked to one caller so that a read is a response to write
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) override {
-        ::lseek(fd_, 0, SEEK_SET);
-        if (int retval = lockf(fd_, F_LOCK, 0); retval < 0) {
-            throw RuntimeErrnoException("error locking");
-        }
-        auto retval = write(data_out, length_out);
-        if (retval >= 0) {
-            ::lseek(fd_, 0, SEEK_SET);
-            retval = read(data_in, length_in);
-        }
-        ::lseek(fd_, 0, SEEK_SET);
-        if (int retval = lockf(fd_, F_ULOCK, 0); retval < 0) {
-            throw RuntimeErrnoException("error unlocking");
-        }
+        return exchange(data_out, length_out, data_in, length_in);
+    }
+
+ protected:
+    virtual ssize_t write_packet(const char* data, unsigned int length) override { return write(data, length); }
+    virtual ssize_t read_packet(char* data, unsigned int length, unsigned int /* more_timeout_ms */, bool /* continued */) override { return read(data, length); }
+    virtual void lock_exchange() override { lock_fd(fd_); }
+    virtual void unlock_exchange() override {
+        unlock_fd(fd_);
         reopen_if_at_end();
-        return retval;
     }
 
  private:
@@ -134,29 +165,18 @@ class USBFile : public TextFile {
     virtual ~USBFile() override;
     // locked/blocked to one caller so that a read is a response to write
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) override {
-        ::lseek(fd_, 0, SEEK_SET);
-        if (int retval = lockf(fd_, F_LOCK, 0); retval < 0) {
-            throw RuntimeErrnoException("error locking");
-        }
-        auto retval = write(data_out, length_out);
-        if (retval >= 0) {
-            ::lseek(fd_, 0, SEEK_SET);
-            retval = read(data_in, length_in);
-        }
-        ::lseek(fd_, 0, SEEK_SET);
-        if (int retval = lockf(fd_, F_ULOCK, 0); retval < 0) {
-            throw RuntimeErrnoException("error unlocking");
-        }
-        return retval;
+        return exchange(data_out, length_out, data_in, length_in);
     }
     uint32_t timeout_ms_ = 100;
 
- private:
-    ssize_t read(char* data, unsigned int length) override {
+ protected:
+    virtual ssize_t write_packet(const char* data, unsigned int length) override { return write(data, length); }
+    // 0 if nothing came in the time
+    virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         struct usbdevfs_bulktransfer transfer = {
             .ep = ep_num_ | USB_DIR_IN,
             .len = length,
-            .timeout = timeout_ms_,
+            .timeout = timeout_ms_ + more_timeout_ms,
             .data = data};
 
         int retval = ::ioctl(fd_, USBDEVFS_BULK, &transfer);
@@ -168,66 +188,18 @@ class USBFile : public TextFile {
             }
         }
         // retval is count received
-        // same parsing used in usb_rt_driver
-        if (retval > 1) {
-            if (data[0] == 0) {
-                // a control packet
-                if (data[1] == 1) {
-                    // timeout request
-                    if (retval == 8) {
-                        // timeout request
-                        // retriggers the read with the new timeout
-                        __u32 timeout_us = 0;
-                        timeout_us = data[4] | (data[5] << 8) | (data[6] << 16) | (data[7] << 24);
-                        transfer.timeout = timeout_ms_ + timeout_us / 1000;
-                        transfer.len = length;
-                        retval = ::ioctl(fd_, USBDEVFS_BULK, &transfer);
-                        if (retval < 0) {
-                            if (errno == ETIMEDOUT) {
-                                return 0;
-                            } else {
-                                throw RuntimeException("USB read error " + std::to_string(errno) + ": " + strerror(errno));
-                            }
-                        }
-                    }
-                } else if (data[1] == 2) {
-                    // long packet
-                    uint16_t total_length = (uint8_t)data[4] | (data[5] << 8);
-                    // todo: use packet_number
-                    // uint16_t packet_number = (uint8_t) data[6] | (data[7] << 8);
-                    const uint8_t header_size = 8;
-                    uint16_t total_count_received = retval - header_size;
-                    // std::cout << "long packet: " << total_length << " " << packet_number << " " << total_count_received << " " << length << std::endl;
-                    if (total_length > length) {
-                        // too long
-                        return -EINVAL;
-                    }
-                    memmove(data, data + header_size, total_count_received);
-                    while (total_length > total_count_received) {
-                        // assemble multiple packets
-                        char* data_ptr = data + total_count_received;
-                        transfer.data = data_ptr;
-                        retval = ::ioctl(fd_, USBDEVFS_BULK, &transfer);
-                        if (retval < 0) {
-                            if (errno == ETIMEDOUT) {
-                                return 0;
-                            } else {
-                                throw RuntimeException("USB read error " + std::to_string(errno) + ": " + strerror(errno));
-                            }
-                        }
-                        total_count_received += retval - header_size;
-                        memmove(data_ptr, data_ptr + header_size, retval - header_size);
-                        // ignoring packet_number
-                    }
-                    retval = total_count_received;
-                }
-            }
-        } // else always fall back to just returning the data
-
         return retval;
     }
+    virtual void lock_exchange() override { lock_fd(fd_); }
+    virtual void unlock_exchange() override { unlock_fd(fd_); }
+
+ private:
+    // the control packets are parsed as in usb_rt_driver
+    ssize_t read(char* data, unsigned int length) override { return read_response(data, length); }
     virtual ssize_t write(const char* data, unsigned int length) override {
         char buf[64];
+        // one packet: a longer request overran buf
+        length = std::min(length, static_cast<unsigned int>(sizeof(buf)));
         std::memcpy(buf, data, length);
         struct usbdevfs_bulktransfer transfer = {
             .ep = ep_num_ | USB_DIR_OUT,
@@ -310,6 +282,28 @@ static int get_lock_pid(int fd, pid_t* pid) {
     }
     return err;
 }
+
+// A file in /tmp that the programs which use a device lock to take turns at it. By
+// lockf: between programs, not between the threads of one.
+class LockFile {
+ public:
+    // The file is /tmp/obot.<name>.lock. Throws if it can't be opened.
+    explicit LockFile(const std::string& name);
+    ~LockFile();
+    LockFile(const LockFile&) = delete;
+    LockFile& operator=(const LockFile&) = delete;
+    // Waits for the lock. Not 0, and a line on stderr, if it could not be had.
+    int lock();
+    int unlock();
+    const std::string& path() const { return path_; }
+    // Opens the lock file of this path so that every user can, and makes it if it is
+    // not there. -1, with errno, if that fails.
+    static int open_file(const std::string& path);
+
+ private:
+    std::string path_;
+    int fd_ = -1;
+};
 
 class Motor : public MotorDescription {
  public:
@@ -406,6 +400,11 @@ class Motor : public MotorDescription {
     uint32_t get_cpu_frequency() { return std::stoi((*this)["cpu_frequency"].get()); }
 
  protected:
+    // Asks the motor who it is, through the text api: its messages version, board and
+    // config, and with all also its name, version and serial number, which a usb motor
+    // has from the operating system. messages_version_needed: an empty messages version
+    // is no motor: false, and it is asked nothing more.
+    bool read_description(bool all = true, bool messages_version_needed = false);
     int open() {
         fd_ = ::open(dev_path_.c_str(), O_RDWR);
         if (lockf(fd_, F_TEST, 0)) {
@@ -578,11 +577,7 @@ class UserSpaceMotor : public Motor {
         open();
         motor_txt_ = std::move(std::unique_ptr<USBFile>(new USBFile(fd_, 1)));
 
-        messages_version_ = operator[]("messages_version").get();
-        board_name_ = operator[]("board_name").get();
-        board_rev_ = operator[]("board_rev").get();
-        board_num_ = operator[]("board_num").get();
-        config_ = operator[]("config").get();
+        read_description(false);
     }
     virtual ~UserSpaceMotor() override;
     virtual int lock() override {
