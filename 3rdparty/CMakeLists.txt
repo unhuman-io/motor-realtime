@@ -47,6 +47,20 @@ if(BUILD_PYTHON_API)
             set(PYBIND11_DIR pybind11-legacy)
             set(PYBIND11_WHY "Python ${MOTOR_PYTHON_VERSION}")
         endif()
+        # pybind11 finds the Python with CMake's FindPython: pybind11 3 warns unless it
+        # is told how, and a build by pip (pyproject.toml) gives its Python that way.
+        # FindPython takes Python_EXECUTABLE only, and without one the newest Python of
+        # the system, which need not be the one that chose the pybind11 above: so it is
+        # given that one.
+        if(NOT DEFINED PYBIND11_FINDPYTHON)
+            set(PYBIND11_FINDPYTHON ON)
+        endif()
+        if(PYBIND11_FINDPYTHON AND NOT Python_EXECUTABLE)
+            find_program(MOTOR_PYTHON_PROGRAM NAMES "${MOTOR_PYTHON}")
+            if(MOTOR_PYTHON_PROGRAM)
+                set(Python_EXECUTABLE "${MOTOR_PYTHON_PROGRAM}")
+            endif()
+        endif()
     endif()
     if(PYBIND11_WHY)
         message(STATUS "Python module: built with ${PYBIND11_DIR}, for ${PYBIND11_WHY}")

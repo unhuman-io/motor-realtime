@@ -39,10 +39,6 @@ wheel.packages = []
 
 [tool.scikit-build.cmake.define]
 BUILD_PYTHON_API = "ON"
-# pybind11 finds the Python that scikit-build-core gives the build (Python_EXECUTABLE),
-# with CMake's FindPython. Without this, pybind11 2.11 looks for a python and its
-# library on its own, and pybind11 3 says that it would like to be told.
-PYBIND11_FINDPYTHON = "ON"
 BUILD_SHARED_LIBS = "OFF"
 INSTALL_MOTOR_EMBEDDED = "OFF"
 INSTALL_COMPLETION = "OFF"
