@@ -110,7 +110,12 @@ class CANFile : public TextFile {
 
     virtual ssize_t write(const char* data, unsigned int length) {
         lock();
-        return write_packet(data, length);
+        try {
+            return write_packet(data, length);
+        } catch (...) {
+            unlock();
+            throw;
+        }
     }
 
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {

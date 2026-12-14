@@ -262,6 +262,10 @@ static int get_lock_pid(int fd, pid_t* pid) {
     lock.l_len = 0;
     int err = ::fcntl(fd, F_GETLK, &lock);
     if (err == 0) {
+        if (lock.l_type == F_UNLCK) {
+            // no other program has it
+            return -1;
+        }
         *pid = lock.l_pid;
     }
     return err;

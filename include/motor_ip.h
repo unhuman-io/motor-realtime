@@ -58,7 +58,11 @@ class UDPFile : public TextFile {
     sockaddr_in addr_ = {};
 
  protected:
-    virtual ssize_t write_packet(const char* data, unsigned int length) override { return write(data, length, true); }
+    virtual ssize_t write_packet(const char* data, unsigned int length) override {
+        // the motor answers this: read_packet() does not ask
+        read_asks_ = false;
+        return write(data, length, true);
+    }
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool continued) override;
     virtual void lock_exchange() override { lock_communication(); }
     virtual void unlock_exchange() override { unlock_communication(); }

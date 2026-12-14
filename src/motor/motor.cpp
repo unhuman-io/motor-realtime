@@ -261,60 +261,76 @@ ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* 
         }
         throw;
     }
+    const int read_errno = errno;
     unlock_exchange();
+    if (retval < 0) {
+        errno = read_errno;
+    }
     return retval;
 }
 
 ssize_t TextFile::read_response(char* data, unsigned int length, unsigned int more_timeout_ms) {
-    ssize_t retval = read_packet(data, length, more_timeout_ms, false);
+    if (!control_packets_) {
+        return read_packet(data, length, more_timeout_ms, false);
+    }
     const ssize_t header_size = sizeof(APIControlPacket);
-    if (!control_packets_ || retval < header_size || data[0] != 0) {
+    // a packet is read whole, its header too, whatever the length of data
+    char buf[MAX_API_LONG_DATA_SIZE + sizeof(APIControlPacket)];
+    APIControlPacket packet = {};
+    ssize_t retval;
+    while (true) {
+        retval = read_packet(buf, sizeof(buf), more_timeout_ms, false);
+        const bool control_packet = retval >= header_size && buf[0] == 0;
+        if (control_packet) {
+            std::memcpy(&packet, buf, header_size);
+        }
+        if (control_packet && packet.type == TIMEOUT_REQUEST && retval == header_size) {
+            more_timeout_ms += packet.timeout_request.timeout_us / 1000;
+            continue;
+        }
+        if (control_packet && packet.type == LONG_PACKET) {
+            break;
+        }
         // text, or no packet
-        return retval;
-    }
-    APIControlPacket packet;
-    std::memcpy(&packet, data, header_size);
-    if (packet.type == TIMEOUT_REQUEST && retval == header_size) {
-        return read_response(data, length, more_timeout_ms + packet.timeout_request.timeout_us / 1000);
-    }
-    if (packet.type != LONG_PACKET) {
+        if (retval > 0) {
+            retval = std::min<ssize_t>(retval, length);
+            std::memcpy(data, buf, retval);
+        }
         return retval;
     }
 
     // a long answer: each packet is this header and a part of it
+    auto error = [](int e) {
+        errno = e;
+        return -e;
+    };
     const unsigned int total_length = packet.long_packet.total_length;
     uint16_t packet_number = packet.long_packet.packet_number;
-    if (total_length > length) {
-        // too long
-        return -EINVAL;
+    if (total_length > length || packet_number != 1) {
+        return error(EINVAL);
     }
-    // a CAN FD frame can be longer than its part
-    unsigned int received = std::min<unsigned int>(retval - header_size, total_length);
-    std::memmove(data, data + header_size, received);
-    char buf[MAX_API_LONG_DATA_SIZE];
-    while (received < total_length) {
-        retval = read_packet(buf, std::min<unsigned int>(length, sizeof(buf)), more_timeout_ms, true);
-        if (retval <= 0) {
-            return retval;
-        }
-        if (retval < header_size) {
-            std::cerr << "Error: expected long packet, got " << retval << " bytes" << std::endl;
-            return -EINVAL;
-        }
-        std::memcpy(&packet, buf, header_size);
-        if (packet.type != LONG_PACKET) {
-            std::cerr << "Error: expected long packet, got " << static_cast<int>(packet.type) << std::endl;
-            return -EINVAL;
-        }
-        if (packet.long_packet.packet_number != ++packet_number) {
-            std::cerr << "Error: expected packet number " << packet_number << ", got " << packet.long_packet.packet_number << std::endl;
-            return -EINVAL;
-        }
+    unsigned int received = 0;
+    while (true) {
+        // a CAN FD frame can be longer than its part
         const unsigned int count = std::min<unsigned int>(retval - header_size, total_length - received);
         std::memcpy(data + received, buf + header_size, count);
         received += count;
+        if (received >= total_length) {
+            return received;
+        }
+        retval = read_packet(buf, sizeof(buf), more_timeout_ms, true);
+        if (retval < 0) {
+            return retval;
+        }
+        if (retval == 0) {
+            return error(ETIMEDOUT);
+        }
+        std::memcpy(&packet, buf, std::min(retval, header_size));
+        if (retval <= header_size || packet.type != LONG_PACKET || packet.long_packet.packet_number != ++packet_number) {
+            std::cerr << "Error: expected long packet " << packet_number << " of " << total_length << " bytes, got " << retval << " bytes" << std::endl;
+            return error(EINVAL);
+        }
     }
-    return received;
 }
 
 // Linux before 4.10: an empty reply (an unknown name, a value that is an empty string)

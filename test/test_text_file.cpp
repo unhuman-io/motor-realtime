@@ -21,6 +21,7 @@ class ListFile : public TextFile {
     std::vector<unsigned int> more_timeouts; // of each read
     std::string written;
     int locks = 0, unlocks = 0;
+    bool none_is_0 = false; // as usb, which does not throw
 
  protected:
     ssize_t write_packet(const char* data, unsigned int length) override {
@@ -30,6 +31,9 @@ class ListFile : public TextFile {
     ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         more_timeouts.push_back(more_timeout_ms);
         if (more_timeouts.size() > packets.size()) {
+            if (none_is_0) {
+                return 0;
+            }
             throw std::runtime_error("no packet");
         }
         const std::string& packet = packets[more_timeouts.size() - 1];
@@ -83,16 +87,28 @@ int main() {
         file.packets = {long_packet(115, 1, text.substr(0, 56)), long_packet(115, 2, text.substr(56, 56)),
                         long_packet(115, 3, text.substr(112) + std::string(5, '\0'))};
         assert(ask(file, answer) == 115 && answer == text);
+        // a buffer of just the answer's length, less than a packet with its header
+        ListFile exact;
+        exact.packets = file.packets;
+        assert(ask(exact, answer, 115) == 115 && answer == text);
         // not if it does not fit
-        ListFile file2;
-        file2.packets = file.packets;
-        assert(ask(file2, answer, 64) == -EINVAL);
+        ListFile small;
+        small.packets = file.packets;
+        assert(ask(small, answer, 64) == -EINVAL);
     }
     {
-        // a packet is missing
+        // a packet is missing: in the middle, at the start, at the end
         ListFile file;
         file.packets = {long_packet(115, 1, text.substr(0, 56)), long_packet(115, 3, text.substr(112))};
         assert(ask(file, answer) == -EINVAL);
+        ListFile late;
+        late.packets = {long_packet(115, 2, text.substr(56, 56)), long_packet(115, 3, text.substr(112))};
+        assert(ask(late, answer) == -EINVAL);
+        ListFile cut;
+        cut.none_is_0 = true;
+        cut.packets = {long_packet(115, 1, text.substr(0, 56))};
+        errno = 0;
+        assert(ask(cut, answer) == -ETIMEDOUT && errno == ETIMEDOUT);
     }
     {
         // a transport that throws: unlocked all the same

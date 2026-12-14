@@ -201,7 +201,6 @@ ssize_t UDPFile::write(const char* data, unsigned int length, bool write_read) {
 }
 
 ssize_t UDPFile::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
-    read_asks_ = false;
     return exchange(data_out, length_out, data_in, length_in);
 }
 

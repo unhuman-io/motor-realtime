@@ -482,7 +482,12 @@ class L2File : public TextFile {
 
     virtual ssize_t write(const char* data, unsigned int length, bool writeread = false) {
         lock();
-        return send_packet(data, length, writeread);
+        try {
+            return send_packet(data, length, writeread);
+        } catch (...) {
+            unlock();
+            throw;
+        }
     }
 
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
@@ -500,7 +505,7 @@ class L2File : public TextFile {
         const bool control_packet = retval >= static_cast<ssize_t>(sizeof(APIControlPacket)) && data[0] == 0;
         if (!continued && !control_packet && retval > 0) {
             // a string
-            retval = strnlen(data, length);
+            retval = strnlen(data, retval);
         }
         return retval;
     }
