@@ -210,8 +210,7 @@ class L2File : public TextFile {
         interface_(interface),
         // lock file to prevent multiple instances at the same time
         lock_file_(get_primary_ifname(interface) + "-" + mac2str(dst_mac)) {
-        // A throw from here on skips ~L2File, so the socket is handed back here. The
-        // lock file is a member, which is destroyed all the same.
+        // a throw from here on skips ~L2File
         try {
             open();
         } catch (...) {
@@ -265,10 +264,8 @@ class L2File : public TextFile {
         }
     }
 
-    // Close the socket on destruction, as the lock file closes its descriptor. Without
-    // this, every constructed L2File leaks both. Harmless in a one-shot CLI that exits
-    // immediately, but a long-lived process that probes many addresses exhausts its
-    // descriptor table.
+    // Without this, every constructed L2File leaks its socket: a long-lived process that
+    // probes many addresses exhausts its descriptor table.
     ~L2File() override {
         close();
     }
@@ -397,7 +394,6 @@ class L2File : public TextFile {
         return lock_file_.unlock();
     }
 
-    // more_timeout_ms: to wait that much longer than timeout_ms_
     ssize_t _read(char* data, unsigned int length, bool request = false, bool flush = true, unsigned int more_timeout_ms = 0) {
         if (request) {
             lock();
@@ -471,7 +467,7 @@ class L2File : public TextFile {
         return length;
     }
 
-    // the answer to what write() wrote, which has the lock
+    // unlocks what write() locked
     virtual ssize_t read(char* data, unsigned int length) {
         ssize_t retval;
         try {
@@ -498,8 +494,7 @@ class L2File : public TextFile {
     virtual void unlock_exchange() override { unlock(); }
     virtual ssize_t write_packet(const char* data, unsigned int length) override { return send_packet(data, length, true); }
 
-    // Throws if no frame comes in the time. The first packet of an answer is the last
-    // frame that has come, see _read(); a later one of a long answer is the next.
+    // the first packet of an answer is the last frame that has come, see _read()
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool continued) override {
         ssize_t retval = _read(data, length, false, !continued, more_timeout_ms);
         const bool control_packet = retval >= static_cast<ssize_t>(sizeof(APIControlPacket)) && data[0] == 0;

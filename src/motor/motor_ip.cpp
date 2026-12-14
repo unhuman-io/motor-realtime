@@ -133,7 +133,6 @@ int UDPFile::poll() {
     return poll_result;
 }
 
-// -1 with ETIMEDOUT if nothing comes in the time
 ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) {
     if (read_asks_) {
         ObotPacket send_packet;
@@ -202,7 +201,6 @@ ssize_t UDPFile::write(const char* data, unsigned int length, bool write_read) {
 }
 
 ssize_t UDPFile::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
-    // the request is answered: the answer is not asked for
     read_asks_ = false;
     return exchange(data_out, length_out, data_in, length_in);
 }

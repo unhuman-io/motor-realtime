@@ -5,8 +5,7 @@
 
 namespace obot {
 
-// The baud rate of a uart device that is open, any rate and not only the standard
-// ones. Throws if the device does not take it.
+// any rate, not only the standard ones; throws
 void set_uart_baud_rate(int fd, const std::string& dev_path, uint32_t baud_rate);
 
 class Mailbox : public TextFile {

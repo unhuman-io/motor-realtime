@@ -27,14 +27,8 @@
 
 namespace obot {
 
-// The text api of a motor: a request is written and its answer read.
-//
-// A transport (usb, can, ethernet, udp) gives the four functions below that move one
-// packet and take the lock, and TextFile makes the exchange of them, the same for all:
-// exchange() is a request and its answer under the lock, and read_response() is the
-// answer, which the motor may send as control packets (APIControlPacket: more time
-// asked for, or a long answer in several packets). A request that is longer than a
-// packet would be split here too, in exchange().
+// The text api of a motor. A transport gives the packet and lock functions below, and
+// exchange() and read_response() are the same for all of them.
 class TextFile {
  public:
     virtual ~TextFile();
@@ -54,28 +48,20 @@ class TextFile {
     }
 
  protected:
-    // One packet of a request that the motor answers. The count written, or negative.
     virtual ssize_t write_packet(const char* /* data */, unsigned int /* length */) { return 0; }
-    // One packet from the motor, at most length bytes of it to data: the count, 0 or
-    // negative if there is none, as the transport has it (some throw).
-    // more_timeout_ms: to wait that much longer than usual, the motor asked for it.
-    // continued: the packet is a later one of a long answer.
+    // The count, or 0 or negative without a packet. continued: a later packet of a long answer.
     virtual ssize_t read_packet(char* /* data */, unsigned int /* length */, unsigned int /* more_timeout_ms */, bool /* continued */) { return 0; }
-    // The lock of other programs for an exchange.
     virtual void lock_exchange() {}
     virtual void unlock_exchange() {}
 
-    // The answer to a request: the count of bytes in data, or what read_packet() gave
-    // if that was no packet, or -EINVAL for an answer that is longer than length or
-    // whose packets do not follow each other.
+    // The motor's answer, its control packets followed (APIControlPacket). -EINVAL if it
+    // does not fit in length or a packet is missing.
     ssize_t read_response(char* data, unsigned int length, unsigned int more_timeout_ms = 0);
-    // A request and its answer, with the lock: unlocked again also when a transport throws.
+    // A request and its answer, under the lock.
     ssize_t exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
-    // false for a transport whose packets are not looked at for control packets:
-    // read_response() is then one read_packet().
+    // false: read_response() is one read_packet()
     bool control_packets_ = true;
-    // The lock for an exchange on a device file that is its own lock (usb): the whole
-    // file, by lockf. They throw if that fails.
+    // lockf of a device file that is its own lock (usb). They throw.
     static void lock_fd(int fd);
     static void unlock_fd(int fd);
 };
@@ -98,7 +84,7 @@ class SimulatedTextFile : public TextFile {
 class SysfsFile : public TextFile {
  public:
     SysfsFile(std::string path) {
-        // the kernel driver has made the answer of the motor's control packets
+        // the kernel driver handles them
         control_packets_ = false;
         path_ = path;
         fd_ = ::open(path_.c_str(), O_RDWR);
@@ -194,11 +180,9 @@ class USBFile : public TextFile {
     virtual void unlock_exchange() override { unlock_fd(fd_); }
 
  private:
-    // the control packets are parsed as in usb_rt_driver
     ssize_t read(char* data, unsigned int length) override { return read_response(data, length); }
     virtual ssize_t write(const char* data, unsigned int length) override {
         char buf[64];
-        // one packet: a longer request overran buf
         length = std::min(length, static_cast<unsigned int>(sizeof(buf)));
         std::memcpy(buf, data, length);
         struct usbdevfs_bulktransfer transfer = {
@@ -283,21 +267,17 @@ static int get_lock_pid(int fd, pid_t* pid) {
     return err;
 }
 
-// A file in /tmp that the programs which use a device lock to take turns at it. By
-// lockf: between programs, not between the threads of one.
+// /tmp/obot.<name>.lock, which programs lock (lockf) to take turns at a device.
 class LockFile {
  public:
-    // The file is /tmp/obot.<name>.lock. Throws if it can't be opened.
     explicit LockFile(const std::string& name);
     ~LockFile();
     LockFile(const LockFile&) = delete;
     LockFile& operator=(const LockFile&) = delete;
-    // Waits for the lock. Not 0, and a line on stderr, if it could not be had.
     int lock();
     int unlock();
     const std::string& path() const { return path_; }
-    // Opens the lock file of this path so that every user can, and makes it if it is
-    // not there. -1, with errno, if that fails.
+    // for every user; -1 with errno
     static int open_file(const std::string& path);
 
  private:
@@ -400,10 +380,8 @@ class Motor : public MotorDescription {
     uint32_t get_cpu_frequency() { return std::stoi((*this)["cpu_frequency"].get()); }
 
  protected:
-    // Asks the motor who it is, through the text api: its messages version, board and
-    // config, and with all also its name, version and serial number, which a usb motor
-    // has from the operating system. messages_version_needed: an empty messages version
-    // is no motor: false, and it is asked nothing more.
+    // The description, from the text api. all: also name, version and serial number.
+    // messages_version_needed: false, and nothing more is asked, if that is empty.
     bool read_description(bool all = true, bool messages_version_needed = false);
     int open() {
         fd_ = ::open(dev_path_.c_str(), O_RDWR);

@@ -1,5 +1,4 @@
-// TextFile: the exchange and the answer that all the transports share, on a transport
-// that hands over packets from a list.
+// TextFile::exchange() and read_response(), on a transport that hands over packets from a list.
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -68,7 +67,7 @@ int main() {
         assert(file.written == "request");
     }
     {
-        // the motor asks for 250 ms more, and the answer after that is read with it
+        // the motor asks for 250 ms more
         ListFile file;
         APIControlPacket request = {};
         request.type = TIMEOUT_REQUEST;
@@ -77,8 +76,7 @@ int main() {
         assert(ask(file, answer) == 6 && answer == "answer");
         assert(file.more_timeouts == std::vector<unsigned int>({0, 250}));
     }
-    // A long answer in three packets, with a 0 in it. The last packet is longer than its
-    // part, as a CAN FD frame is: the answer has the length that the motor gave.
+    // a long answer in three packets, the last one padded as a CAN FD frame is
     const std::string text = std::string(56, 'a') + std::string(1, '\0') + std::string(55, 'b') + "cde";
     {
         ListFile file;
@@ -97,7 +95,7 @@ int main() {
         assert(ask(file, answer) == -EINVAL);
     }
     {
-        // a transport that throws: the lock is let go of, see ask()
+        // a transport that throws: unlocked all the same
         ListFile file;
         bool thrown = false;
         try {
@@ -108,7 +106,7 @@ int main() {
         assert(thrown && file.locks == 1 && file.unlocks == 1);
     }
     {
-        // a transport without control packets gets what was sent
+        // without control packets: what was sent
         ListFile file;
         file.set_control_packets(false);
         file.packets = {long_packet(3, 1, "abc")};

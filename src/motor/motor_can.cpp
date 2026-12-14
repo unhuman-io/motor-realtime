@@ -28,8 +28,7 @@ namespace obot {
 
 class CANFile : public TextFile {
  public:
-    // The lock file is to prevent multiple instances at the same time: it is shared by
-    // every program that talks to this node, whoever runs it.
+    // lock file to prevent multiple instances at the same time
     CANFile(std::string ifname, uint32_t devnum) :
         devnum_(devnum),
         lock_file_(ifname + ":" + std::to_string(devnum)) {
@@ -37,8 +36,6 @@ class CANFile : public TextFile {
         open();
     }
 
-    // The CAN socket belongs to this object, as the lock file does. A destroyed CANFile
-    // used to leave both open until the process exited.
     ~CANFile() override {
         close();
     }
@@ -98,7 +95,7 @@ class CANFile : public TextFile {
         return lock_file_.unlock();
     }
 
-    // the answer to what write() wrote, which has the lock
+    // unlocks what write() locked
     virtual ssize_t read(char* data, unsigned int length) {
         ssize_t retval;
         try {
@@ -124,7 +121,6 @@ class CANFile : public TextFile {
     virtual void lock_exchange() override { lock(); }
     virtual void unlock_exchange() override { unlock(); }
 
-    // throws if no frame comes in the time
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         struct canfd_frame frame;
         pollfd tmp;

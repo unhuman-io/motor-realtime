@@ -91,7 +91,6 @@ LockFile::~LockFile() {
     }
 }
 
-// what to say about a lock that could not be had or let go of
 static void lock_error(const std::string& what, const std::string& path, int fd, const std::string& locked) {
     std::cerr << "error " << what << " " << path;
     pid_t pid;
@@ -102,7 +101,6 @@ static void lock_error(const std::string& what, const std::string& path, int fd,
 }
 
 int LockFile::lock() {
-    // the first byte: the descriptor is at the start of the file, where it was opened
     int err = lockf(fd_, F_LOCK, 1);
     if (err) {
         lock_error("locking", path_, fd_, "already locked");
@@ -256,8 +254,7 @@ ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* 
             retval = read_response(data_in, length_in);
         }
     } catch (...) {
-        // not kept by the error that goes on from here: another program would wait
-        // for it until this one ends
+        // or other programs wait for the lock until this one ends
         try {
             unlock_exchange();
         } catch (...) {
@@ -278,26 +275,22 @@ ssize_t TextFile::read_response(char* data, unsigned int length, unsigned int mo
     APIControlPacket packet;
     std::memcpy(&packet, data, header_size);
     if (packet.type == TIMEOUT_REQUEST && retval == header_size) {
-        // the answer takes longer than usual: it is what comes next
         return read_response(data, length, more_timeout_ms + packet.timeout_request.timeout_us / 1000);
     }
     if (packet.type != LONG_PACKET) {
         return retval;
     }
 
-    // A long answer: each packet has this header, with the length of the whole and the
-    // number of the packet, and a part of the answer after it.
+    // a long answer: each packet is this header and a part of it
     const unsigned int total_length = packet.long_packet.total_length;
     uint16_t packet_number = packet.long_packet.packet_number;
     if (total_length > length) {
         // too long
         return -EINVAL;
     }
-    // A packet can be longer than its part (a CAN FD frame has only some lengths): no
-    // more than the whole is taken.
+    // a CAN FD frame can be longer than its part
     unsigned int received = std::min<unsigned int>(retval - header_size, total_length);
     std::memmove(data, data + header_size, received);
-    // the later packets are read here, not to data: their headers have no room at its end
     char buf[MAX_API_LONG_DATA_SIZE];
     while (received < total_length) {
         retval = read_packet(buf, std::min<unsigned int>(length, sizeof(buf)), more_timeout_ms, true);

@@ -39,7 +39,6 @@ class UDPFile : public TextFile {
     virtual ssize_t write(const char* /* data */, unsigned int /* length */, bool write_read = false);
     virtual ssize_t writeread(const char* /* *data_out */, unsigned int /* length_out */, char* /* data_in */, unsigned int /* length_in */);
 
-    // The text api: the motor's answers can be control packets.
     void set_api_mode() { control_packets_ = true; }
     int lock_communication();
     int unlock_communication();
@@ -48,8 +47,7 @@ class UDPFile : public TextFile {
     uint8_t send_recv_frame_id_ = 3; // command_status
     int fd_;
     int timeout_ms_ = 50;
-    // of the MotorIP, which has it for both of its files
-    LockFile* communication_lock_ = nullptr;
+    LockFile* communication_lock_ = nullptr; // the MotorIP's
     std::atomic<int> communication_lock_count_{};
 
     void register_parser_callbacks() {
@@ -75,7 +73,7 @@ class UDPFile : public TextFile {
     std::condition_variable rx_data_request_cv_;
     std::mutex rx_data_request_cv_m_; // protects rx_data_request_
     bool rx_data_request_ = false;
-    // read_packet() asks the motor for its packet: not after a request that it answers
+    // read_packet() first asks the motor for the packet
     bool read_asks_ = true;
 };
 
