@@ -1,0 +1,63 @@
+# The Python package: `import motor`, the pybind11 interface to the motor drivers.
+#   pip install .                                              from a checkout with its submodules
+#   pip install git+https://github.com/unhuman-io/motor-realtime
+# CI builds wheels for x86_64 and aarch64 (.github/workflows/ccpp.yml, job wheels) and adds
+# them to the release of the branch. Needs libudev at run time, as the programs do.
+[build-system]
+# 0.11: the first that knows license as an expression and license-files (PEP 639)
+requires = ["scikit-build-core>=0.11"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "motor-realtime"
+dynamic = ["version"]
+description = "Python interface to obot motor drivers: the motor module of motor-realtime"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "Unlicense"
+# pybind11's is of the code that is compiled into the module
+license-files = ["UNLICENSE.txt", "LICENSE-subcomponents.txt", "NOTICE.txt", "3rdparty/pybind11/LICENSE"]
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Homepage = "https://github.com/unhuman-io/motor-realtime"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+# For the version provider in wheel/: scikit-build-core calls providers of the project's own
+# experimental.
+experimental = true
+cmake.version = ">=3.15"
+cmake.build-type = "Release"
+build.targets = ["motor"]
+install.components = ["python_wheel"]
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+BUILD_PYTHON_API = "ON"
+BUILD_SHARED_LIBS = "OFF"
+INSTALL_MOTOR_EMBEDDED = "OFF"
+INSTALL_COMPLETION = "OFF"
+
+[tool.scikit-build.metadata.version]
+provider = "motor_realtime_version"
+provider-path = "wheel"
+
+[tool.scikit-build.sdist]
+exclude = ["doc", "kst_plot.kst", "3rdparty/pybind11*/docs", "3rdparty/pybind11*/tests"]
+
+# Wheels of CI. manylinux2014 (glibc 2.17) so that they install on Ubuntu 18.04 too (a Jetson
+# Nano's L4T R32). libudev is the host's own and is not put into the wheel: the one of the
+# build container is older than any udev it would talk to.
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_*"
+manylinux-x86_64-image = "manylinux2014"
+manylinux-aarch64-image = "manylinux2014"
+before-all = "yum install -y systemd-devel && git config --global --add safe.directory '*'"
+repair-wheel-command = "auditwheel repair --exclude libudev.so.1 -w {dest_dir} {wheel}"
+test-command = "python -c \"import motor; print(motor.version()); motor.MotorManager().get_connected_motors()\""

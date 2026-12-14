@@ -40,6 +40,25 @@ $ motor_util read
 ```
 A series of more example commands in in [motor_util_examples.md](doc/motor_util_examples.md)
 
+### Python
+
+The pybind11 interface is also a Python package, `motor-realtime`, whose one module is `motor`:
+```console
+$ pip install git+https://github.com/unhuman-io/motor-realtime     # builds it: needs cmake, a C++ compiler and libudev-dev
+$ python -c "import motor; print(motor.MotorManager().get_connected_motors())"
+```
+CI builds wheels for Python 3.10 to 3.14 on x86_64 and aarch64 (glibc 2.17 or newer, so also
+Ubuntu 18.04 on a Jetson Nano) and adds them to the
+[release of the branch](https://github.com/unhuman-io/motor-realtime/releases), from where
+they install without a compiler (`--no-index`: from there only, the package is not on PyPI):
+```console
+$ pip install --no-index motor-realtime --find-links https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop
+```
+The wheels use the host's libudev. They are built without `SYSFS_REOPEN_AFTER_EMPTY_READ`,
+which the text api over USB needs on Linux before 4.10.
+
+### motor_usbmon
+
 `motor_usbmon` is a tool for reading USB traffic to and from the motor controllers. 
 It uses the Linux kernel usbmon modules for getting the traffic data and `motor_usbmon` 
 parse and outputs the data in text csv type format. An example usage is:
