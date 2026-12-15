@@ -22,18 +22,17 @@
 #include "poll.h"
 #include <chrono>
 #include <fcntl.h>
-#include <sys/ipc.h>
-#include <sys/sem.h>
 
 namespace obot {
 
 class CANFile : public TextFile {
  public:
-    // lock file to prevent multiple instances at the same time
+    // the lock: one program at a time has a request and its answer
     CANFile(std::string ifname, uint32_t devnum) :
         devnum_(devnum),
-        lock_file_(ifname + ":" + std::to_string(devnum)) {
+        text_lock_(ifname + ":" + std::to_string(devnum) + ".text") {
         ifname_ = ifname;
+        exchange_lock_ = &text_lock_;
         open();
     }
 
@@ -81,40 +80,25 @@ class CANFile : public TextFile {
         }
     }
 
-    // use a lock file to provide exclusive access to the CAN device during a
-    // write followed by read interface to the text api
-    int lock() {
-        int err = lock_file_.lock();
-        // option 1: open and close the socket - throughput at 600 packets/second
-        // option 2: flush the socket - throughput at 620 packets/second
-        // open();
-        flush();
-        return err;
-    }
-
-    int unlock() {
-        return lock_file_.unlock();
-    }
-
     // unlocks what write() locked
     virtual ssize_t read(char* data, unsigned int length) {
         ssize_t retval;
         try {
             retval = read_response(data, length);
         } catch (...) {
-            unlock();
+            unlock_exchange();
             throw;
         }
-        unlock();
+        unlock_exchange();
         return retval;
     }
 
     virtual ssize_t write(const char* data, unsigned int length) {
-        lock();
+        lock_exchange();
         try {
             return write_packet(data, length);
         } catch (...) {
-            unlock();
+            unlock_exchange();
             throw;
         }
     }
@@ -124,9 +108,6 @@ class CANFile : public TextFile {
     }
 
  protected:
-    virtual void lock_exchange() override { lock(); }
-    virtual void unlock_exchange() override { unlock(); }
-
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         struct canfd_frame frame;
         pollfd tmp;
@@ -184,109 +165,22 @@ class CANFile : public TextFile {
     uint32_t devnum_;
     int timeout_ms_ = MotorCAN::get_default_timeout_ms();
     std::string ifname_;
-    LockFile lock_file_;
+    NamedLock text_lock_;
 };
 
-// The semaphore of a lock between programs, see MotorCAN::set_lock_requests(). -1, and a
-// line on stderr, if there is none: the requests then go out as without it.
-// A System V semaphore and not a file lock: the kernel gives it to the programs that
-// wait in the order they came, and takes it back from one that ends with it.
-static int request_semaphore(const std::string& name) {
-    // the key is of the name: 'o' and a hash
-    uint32_t hash = 2166136261u;
-    for (unsigned char c : name) {
-        hash = (hash ^ c) * 16777619u;
-    }
-    const key_t key = 0x6f000000 | ((hash ^ (hash >> 24)) & 0xffffff);
-    int id = ::semget(key, 1, IPC_CREAT | 0666);
-    if (id < 0) {
-        std::cerr << "No lock for CAN requests, " << name << ": " << strerror(errno) << std::endl;
-    }
-    return id;
+// The lock of an enumeration, see MotorCAN::set_lock_requests(). One for all the
+// interfaces: a program can ask on all of them at once ("any").
+static NamedLock* enum_lock() {
+    static NamedLock lock("can.enum");
+    return MotorCAN::get_lock_requests() ? &lock : nullptr;
 }
-
-// The lock for as long as this lives; none with id -1. name: of its semaphore, which is
-// made again if it is gone: systemd removes those of a user whose last session ends
-// (RemoveIPC in logind.conf), also when a program of that user still runs.
-class RequestLock {
- public:
-    RequestLock(int& id, const std::string& name) :
-        id_(id) {
-        take();
-        if (id_ < 0 && (error_ == EINVAL || error_ == EIDRM)) {
-            id_ = id = request_semaphore(name);
-            error_ = 0;
-            take();
-        }
-    }
-    ~RequestLock() {
-        if (id_ >= 0) {
-            // errno is that of the request which this was the lock of
-            const int request_errno = errno;
-            struct sembuf give = {0, -1, SEM_UNDO};
-            ::semop(id_, &give, 1);
-            errno = request_errno;
-        }
-    }
-    RequestLock(const RequestLock&) = delete;
-    RequestLock& operator=(const RequestLock&) = delete;
-    bool locked() const { return id_ >= 0; }
-    // why there is none: EAGAIN if another program kept it for longer than any request takes
-    int error() const { return error_; }
-
- private:
-    void take() {
-        if (id_ < 0) {
-            return;
-        }
-        // Free is 0, which is waited for and taken in one operation: a semaphore is
-        // free when it is made. SEM_UNDO is what the kernel takes back.
-        struct sembuf take[2] = {{0, 0, 0}, {0, 1, SEM_UNDO}};
-        // not for longer than this: the program that has it may be stopped (ctrl-z)
-        const auto wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        do {
-            const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(wait_end - std::chrono::steady_clock::now()).count();
-            const struct timespec limit = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
-            if (left > 0 && ::semtimedop(id_, take, 2, &limit) == 0) {
-                error_ = 0;
-                return;
-            }
-            error_ = left > 0 ? errno : EAGAIN;
-        } while (error_ == EINTR);
-        id_ = -1;
-    }
-    int id_;
-    int error_ = 0;
-};
-
-static void say_no_lock(const std::string& name, int error) {
-    std::cerr << "CAN request lock " << name << ": " << (error == EAGAIN ? "another program has kept it for 1 s" : strerror(error))
-              << ", going on without it" << std::endl;
-}
-
-// The lock of an enumeration, for as long as this lives. One for all the interfaces: a
-// program can ask on all of them at once ("any").
-class EnumLock {
- public:
-    EnumLock() :
-        id_(MotorCAN::get_lock_requests() ? request_semaphore("can.enum") : -1),
-        lock_(id_, "can.enum") {
-        if (lock_.error()) {
-            say_no_lock("can.enum", lock_.error());
-        }
-    }
-
- private:
-    int id_;
-    RequestLock lock_;
-};
 
 // A node's reply to an enum request that goes to it alone. false without a
 // reply, and with the empty reply of firmware from before EnumResponse.
 static bool read_enum(const std::string& ifname, uint32_t devnum,
                       int timeout_ms, EnumResponse& response) {
     // the reply has the id of the request
-    const EnumLock lock;
+    const NamedLock::Guard lock(enum_lock());
     int fd = MotorCAN::open_socket(ifname);
     struct can_filter rfilter[1];
     rfilter[0].can_id = 0xf << 7 | devnum;
@@ -371,9 +265,11 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
     std::to_chars(buffer + 2, buffer + 4, devnum_, 16);
     base_path_ = buffer;
 #endif
+    const std::string node = dev_path_ + ":" + std::to_string(devnum_);
     if (lock_requests_) {
-        status_lock_ = request_semaphore(dev_path_ + ":" + std::to_string(devnum_) + ".status");
+        status_lock_ = std::make_unique<NamedLock>(node + ".status");
     }
+    exclusive_lock_ = std::make_unique<NamedLock>(node + ".exclusive");
 }
 
 uint32_t MotorCAN::timeout_ms_ = 10;
@@ -437,14 +333,7 @@ ssize_t MotorCAN::read() {
     // set_lock_requests(). Not for a read that does not wait, which would have to keep
     // the lock until the next one.
     const bool exchange = send_read_request_ && !cmd_status_req_ && !nonblock_;
-    int no_lock = -1;
-    const std::string lock_name = dev_path_ + ":" + std::to_string(devnum_) + ".status";
-    const RequestLock lock(exchange ? status_lock_ : no_lock, lock_name);
-    if (lock.error()) {
-        // not a second for every read: no lock from here on
-        say_no_lock(lock_name, lock.error());
-        status_lock_ = -1;
-    }
+    const NamedLock::Guard lock(exchange ? status_lock_.get() : nullptr);
     if (lock.locked()) {
         // What is here already are the requests of the programs that had their turn
         // and the answers to them, which this socket was given too. Without them the
@@ -527,7 +416,32 @@ ssize_t MotorCAN::read() {
     return nbytes;
 }
 
+int MotorCAN::lock() {
+    if (exclusive_lock_->try_lock()) {
+        return 0;
+    }
+    pid_t pid = 0;
+    std::cerr << "error locking " << name();
+    if (exclusive_lock_->locked_by_other(&pid)) {
+        std::cerr << ", already locked by process: " << pid;
+    }
+    std::cerr << std::endl;
+    errno = EBUSY;
+    return -1;
+}
+
 ssize_t MotorCAN::write() {
+    // not while another program has the node to itself for commands, see lock()
+    pid_t pid = 0;
+    if (exclusive_lock_->locked_by_other(&pid)) {
+        if (!no_write_) {
+            std::cerr << "motor " << name() << " locked by process: " << pid << ", not writeable" << std::endl;
+        }
+        no_write_ = true;
+        errno = EBUSY;
+        return -1;
+    }
+    no_write_ = false;
     struct canfd_frame frame = {
         // 1 : command, 2: command/req status
         .can_id = ((cmd_status_req_ ? 2 : 1) << 7) | devnum_,
@@ -580,7 +494,7 @@ static std::vector<std::string> get_can_interfaces() {
 
 std::vector<std::string> MotorCAN::enumerate_can_devices(std::string interface) {
     // The replies are of the ids that a program asks single nodes with, see read_enum()
-    const EnumLock lock;
+    const NamedLock::Guard lock(enum_lock());
     std::vector<std::string> devices;
     std::vector<std::string> interfaces;
     if (interface == "any") {

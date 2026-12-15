@@ -20,12 +20,62 @@
 #include "motor_messages.h"
 #include <time.h>
 #include "motor_util_fun.h"
+#include <atomic>
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <string>
 
 namespace obot {
+
+// A lock that programs share by its name: a System V semaphore, which the kernel gives
+// to those that wait in the order they came and takes back from a program that ends.
+// Also between the threads of one program.
+class NamedLock {
+ public:
+    explicit NamedLock(const std::string& name);
+    NamedLock(const NamedLock&) = delete;
+    NamedLock& operator=(const NamedLock&) = delete;
+    // Waits its turn. False without the lock: another program has kept it for longer
+    // than wait (it is stopped), which is said once. From then on lock() does not wait,
+    // until it finds the lock free again.
+    bool lock(std::chrono::milliseconds wait = std::chrono::seconds(1));
+    void unlock();
+    // To keep, for a program's own use of something: taken if it is free, never waited for.
+    bool try_lock();
+    // Whether another program has it, and which.
+    bool locked_by_other(pid_t* pid = nullptr) const;
+    const std::string& name() const { return name_; }
+    // of its semaphore, as ipcs -s shows it
+    static key_t key(const std::string& name);
+
+    // locked for as long as this lives; nothing with no lock
+    class Guard {
+     public:
+        explicit Guard(NamedLock* lock) :
+            lock_(lock != nullptr && lock->lock() ? lock : nullptr) {}
+        ~Guard() {
+            if (lock_ != nullptr) {
+                lock_->unlock();
+            }
+        }
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+        bool locked() const { return lock_ != nullptr; }
+
+     private:
+        NamedLock* lock_;
+    };
+
+ private:
+    bool take(const struct timespec* limit);
+    std::string name_;
+    // atomic: one NamedLock is also the lock between the threads of a program
+    mutable std::atomic<int> id_{-1};
+    std::atomic<bool> waits_{true};
+};
 
 // The text api of a motor. A transport gives the packet and lock functions below, and
 // exchange() and read_response() are the same for all of them.
@@ -51,8 +101,11 @@ class TextFile {
     virtual ssize_t write_packet(const char* /* data */, unsigned int /* length */) { return 0; }
     // The count, or 0 or negative without a packet. continued: a later packet of a long answer.
     virtual ssize_t read_packet(char* /* data */, unsigned int /* length */, unsigned int /* more_timeout_ms */, bool /* continued */) { return 0; }
-    virtual void lock_exchange() {}
-    virtual void unlock_exchange() {}
+    // An exchange takes exchange_lock_, if the transport has set one, and then flush()es
+    // what other programs left. (Transports that are not there yet have their own.)
+    virtual void lock_exchange();
+    virtual void unlock_exchange();
+    NamedLock* exchange_lock_ = nullptr;
 
     // The motor's answer, its control packets followed (APIControlPacket). -EINVAL if it
     // does not fit in length or a packet is missing.
@@ -70,6 +123,7 @@ class TextFile {
 
  private:
     ssize_t long_exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
+    bool exchange_locked_ = false;
 };
 
 class SimulatedTextFile : public TextFile {
@@ -320,6 +374,8 @@ class Motor : public MotorDescription {
             return -1;
         }
     }
+    // 0 if this program now has the motor to itself for commands: write() of another
+    // program does nothing and says so. Reads and the text api are not kept from it.
     virtual int lock() {
         ::lseek(fd_, 0, SEEK_SET);
         int err = lockf(fd_, F_TLOCK, 0);
