@@ -302,25 +302,32 @@ ssize_t TextFile::long_exchange(const char* data_out, unsigned int length_out, c
             return retval;
         }
         sent += count;
-        const bool last = sent == length_out;
+        if (sent == length_out) {
+            return read_response(data_in, length_in);
+        }
+        // the answer to a packet that is not the last, whatever the caller's length
+        char answer[MAX_API_DATA_SIZE];
         try {
-            retval = read_response(data_in, length_in);
+            retval = read_response(answer, sizeof(answer));
         } catch (...) {
-            if (!last) {
-                no_answer();
-            }
+            no_answer();
             throw;
         }
-        if (last) {
-            return retval;
+        if (retval == header_size && std::memcmp(answer, &header, header_size) == 0) {
+            continue;
         }
-        if (retval != header_size || std::memcmp(data_in, &header, header_size) != 0) {
-            // not the header: the motor's word on why not, or nothing
-            if (retval <= 0) {
-                no_answer();
+        if (retval <= 0) {
+            no_answer();
+            if (retval == 0) {
+                errno = ETIMEDOUT;
+                retval = -ETIMEDOUT;
             }
             return retval;
         }
+        // not the header: the motor's word on why not
+        retval = std::min<ssize_t>(retval, length_in);
+        std::memcpy(data_in, answer, retval);
+        return retval;
     }
 }
 

@@ -217,8 +217,9 @@ class TextAPIItem {
 
     std::string set(std::string s) {
         std::string s2 = name_ + "=" + s;
-        char c[65];
-        auto nbytes = motor_txt_->writeread(s2.c_str(), s2.size(), c, 64);
+        // the answer has the value in it, so it is as long as the request
+        char c[MAX_API_LONG_DATA_SIZE + 1];
+        auto nbytes = motor_txt_->writeread(s2.c_str(), s2.size(), c, MAX_API_LONG_DATA_SIZE);
         if (nbytes < 0) {
             if (!no_throw_) {
                 throw RuntimeException("text api set error " + std::to_string(errno) + ": " + strerror(errno));

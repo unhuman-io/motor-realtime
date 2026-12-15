@@ -154,6 +154,14 @@ int main() {
         ListFile refused;
         refused.packets = {"error"};
         assert(refused.writeread(request.data(), request.size(), data.data(), data.size()) == 5 && refused.packets_written == 1);
+        // a motor that has no answer to the first packet, and a transport that says so with 0 (usb)
+        ListFile silent;
+        silent.none_is_0 = true;
+        assert(silent.writeread(request.data(), request.size(), data.data(), data.size()) == -ETIMEDOUT && silent.packets_written == 1);
+        // the answers to the packets do not need the caller's buffer
+        ListFile short_buffer;
+        short_buffer.long_requests = true;
+        assert(short_buffer.writeread(request.data(), request.size(), data.data(), 4) == 4 && short_buffer.request == request);
     }
     {
         // without control packets: what was sent
