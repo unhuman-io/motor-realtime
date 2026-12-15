@@ -135,6 +135,9 @@ asked before it, and for one with ordinary scheduling that a busy computer keeps
 its cpu while it has the lock.
 - Programs in a container share it with those outside only if the container has the 
 host's ipc namespace (`docker run --ipc=host`).
+- systemd removes the semaphores of a user whose last session ends (`RemoveIPC` in 
+`logind.conf`, yes unless set), also while a program of that user runs. A program whose 
+semaphore is gone makes it again.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap

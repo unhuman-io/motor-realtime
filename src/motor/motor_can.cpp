@@ -201,11 +201,37 @@ static int request_semaphore(const std::string& name) {
     return id;
 }
 
-// The lock for as long as this lives; none with id -1.
+// The lock for as long as this lives; none with id -1. name: of its semaphore, which is
+// made again if it is gone: systemd removes those of a user whose last session ends
+// (RemoveIPC in logind.conf), also when a program of that user still runs.
 class RequestLock {
  public:
-    explicit RequestLock(int id) :
+    RequestLock(int& id, const std::string& name) :
         id_(id) {
+        take();
+        if (id_ < 0 && (error_ == EINVAL || error_ == EIDRM)) {
+            id_ = id = request_semaphore(name);
+            error_ = 0;
+            take();
+        }
+    }
+    ~RequestLock() {
+        if (id_ >= 0) {
+            // errno is that of the request which this was the lock of
+            const int request_errno = errno;
+            struct sembuf give = {0, -1, SEM_UNDO};
+            ::semop(id_, &give, 1);
+            errno = request_errno;
+        }
+    }
+    RequestLock(const RequestLock&) = delete;
+    RequestLock& operator=(const RequestLock&) = delete;
+    bool locked() const { return id_ >= 0; }
+    // why there is none: EAGAIN if another program kept it for longer than any request takes
+    int error() const { return error_; }
+
+ private:
+    void take() {
         if (id_ < 0) {
             return;
         }
@@ -218,25 +244,13 @@ class RequestLock {
             const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(wait_end - std::chrono::steady_clock::now()).count();
             const struct timespec limit = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
             if (left > 0 && ::semtimedop(id_, take, 2, &limit) == 0) {
+                error_ = 0;
                 return;
             }
             error_ = left > 0 ? errno : EAGAIN;
         } while (error_ == EINTR);
         id_ = -1;
     }
-    ~RequestLock() {
-        if (id_ >= 0) {
-            struct sembuf give = {0, -1, SEM_UNDO};
-            ::semop(id_, &give, 1);
-        }
-    }
-    RequestLock(const RequestLock&) = delete;
-    RequestLock& operator=(const RequestLock&) = delete;
-    bool locked() const { return id_ >= 0; }
-    // why there is none: EAGAIN if another program kept it for longer than any request takes
-    int error() const { return error_; }
-
- private:
     int id_;
     int error_ = 0;
 };
@@ -251,13 +265,15 @@ static void say_no_lock(const std::string& name, int error) {
 class EnumLock {
  public:
     EnumLock() :
-        lock_(MotorCAN::get_lock_requests() ? request_semaphore("can.enum") : -1) {
+        id_(MotorCAN::get_lock_requests() ? request_semaphore("can.enum") : -1),
+        lock_(id_, "can.enum") {
         if (lock_.error()) {
             say_no_lock("can.enum", lock_.error());
         }
     }
 
  private:
+    int id_;
     RequestLock lock_;
 };
 
@@ -409,10 +425,12 @@ ssize_t MotorCAN::read() {
     // set_lock_requests(). Not for a read that does not wait, which would have to keep
     // the lock until the next one.
     const bool exchange = send_read_request_ && !cmd_status_req_ && !nonblock_;
-    const RequestLock lock(exchange ? status_lock_ : -1);
+    int no_lock = -1;
+    const std::string lock_name = dev_path_ + ":" + std::to_string(devnum_) + ".status";
+    const RequestLock lock(exchange ? status_lock_ : no_lock, lock_name);
     if (lock.error()) {
         // not a second for every read: no lock from here on
-        say_no_lock(dev_path_ + ":" + std::to_string(devnum_) + ".status", lock.error());
+        say_no_lock(lock_name, lock.error());
         status_lock_ = -1;
     }
     if (lock.locked()) {
