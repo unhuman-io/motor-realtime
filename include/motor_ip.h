@@ -41,7 +41,10 @@ class UDPFile : public TextFile {
     virtual ssize_t write(const char* /* data */, unsigned int /* length */, bool write_read = false);
     virtual ssize_t writeread(const char* /* *data_out */, unsigned int /* length_out */, char* /* data_in */, unsigned int /* length_in */);
 
-    void set_api_mode() { control_packets_ = true; }
+    void set_api_mode() {
+        control_packets_ = true;
+        waits_for_late_answer_ = true;
+    }
     // The lock of the MotorIP, for both of its files: a motor answers one request at a
     // time, of the text api or for its status.
     void set_lock(NamedLock* lock) { exchange_lock_ = lock; }
@@ -69,14 +72,17 @@ class UDPFile : public TextFile {
  private:
     ssize_t send_packet(const char* data, unsigned int length, bool write_read);
     figure::ProtocolParser& parser_;
+    // What has come before a request is no answer to it.
+    void discard_answers();
     std::condition_variable rx_data_cv_;
-    std::mutex rx_data_cv_m_; // protects rx_data_cv_, rx_buf_, rx_received_ and rx_len_
+    std::mutex rx_data_cv_m_; // protects the members down to requests_
     uint8_t rx_buf_[1024];
     size_t rx_len_ = 0;
     bool rx_received_ = false;
-    std::condition_variable rx_data_request_cv_;
-    std::mutex rx_data_request_cv_m_; // protects rx_data_request_
-    bool rx_data_request_ = false;
+    bool timed_out_ = false;
+    unsigned requests_ = 0;
+    // after a timeout, the next request waits for the late answer before it is sent
+    bool waits_for_late_answer_ = false;
     // read_packet() first asks the motor for the packet
     bool read_asks_ = true;
 };
