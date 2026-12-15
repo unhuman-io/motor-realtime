@@ -21,6 +21,11 @@ class MotorUARTObot : public Motor {
     virtual ssize_t read() override;
     virtual ssize_t write() override;
     void rx_data();
+    // An exchange with the motor: the lock of the device, which programs take turns
+    // at, and between the two the port is read. Not outside of them: what comes then is
+    // another program's answer.
+    void begin_exchange();
+    void end_exchange();
 
  private:
     uint32_t timeout_ms_ = 10;
@@ -31,6 +36,13 @@ class MotorUARTObot : public Motor {
     std::atomic<uint32_t> current_read_idx_{0};
     std::thread rx_thread_;
     std::atomic<bool> terminate_{false};
+    std::unique_ptr<NamedLock> device_lock_;
+    bool exchange_locked_ = false;
+    std::mutex rx_m_; // protects rx_on_ and rx_idle_
+    std::condition_variable rx_cv_;
+    bool rx_on_ = false;
+    bool rx_idle_ = false;
+    int wake_fd_ = -1; // ends the wait of rx_data() for the port
     std::condition_variable rx_data_cv_;
     std::mutex rx_data_cv_m_; // protects rx_data_cv_, rx_buf_ and rx_len_
     uint8_t rx_buf_[1024];

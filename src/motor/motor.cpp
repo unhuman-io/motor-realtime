@@ -94,62 +94,6 @@ bool Motor::read_description(bool all, bool messages_version_needed) {
     return true;
 }
 
-int LockFile::open_file(const std::string& path) {
-    // Without O_CREAT first: in /tmp the kernel refuses that for the file of another
-    // user (fs.protected_regular), also when the file lets everyone in.
-    int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
-        fd = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
-        if (fd >= 0) {
-            // for every user, whatever the umask of the one that made it
-            (void)!::fchmod(fd, 0666);
-        } else {
-            // another user's program made it in between
-            fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-        }
-    }
-    return fd;
-}
-
-LockFile::LockFile(const std::string& name) :
-    path_("/tmp/obot." + name + ".lock") {
-    fd_ = open_file(path_);
-    if (fd_ < 0) {
-        throw RuntimeException("Error opening lock file " + path_ + ": " + std::to_string(errno) + ": " + strerror(errno));
-    }
-}
-
-LockFile::~LockFile() {
-    if (fd_ >= 0) {
-        ::close(fd_);
-    }
-}
-
-static void lock_error(const std::string& what, const std::string& path, int fd, const std::string& locked) {
-    std::cerr << "error " << what << " " << path;
-    pid_t pid;
-    if (get_lock_pid(fd, &pid) == 0) {
-        std::cerr << ", " << locked << " by process: " << pid;
-    }
-    std::cerr << std::endl;
-}
-
-int LockFile::lock() {
-    int err = lockf(fd_, F_LOCK, 1);
-    if (err) {
-        lock_error("locking", path_, fd_, "already locked");
-    }
-    return err;
-}
-
-int LockFile::unlock() {
-    int err = lockf(fd_, F_ULOCK, 0);
-    if (err) {
-        lock_error("unlocking", path_, fd_, "locked");
-    }
-    return err;
-}
-
 std::string Motor::get_fast_log() {
     std::string s_read, s_out;
     s_out +=

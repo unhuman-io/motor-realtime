@@ -31,6 +31,8 @@ class UDPFile : public TextFile {
         parser_(parser) {
         // not for the statuses: see set_api_mode()
         control_packets_ = false;
+        // flush() asks the motor, which is no way to start an exchange
+        flush_after_lock_ = false;
         register_parser_callbacks();
     }
     int poll();
@@ -40,15 +42,14 @@ class UDPFile : public TextFile {
     virtual ssize_t writeread(const char* /* *data_out */, unsigned int /* length_out */, char* /* data_in */, unsigned int /* length_in */);
 
     void set_api_mode() { control_packets_ = true; }
-    int lock_communication();
-    int unlock_communication();
+    // The lock of the MotorIP, for both of its files: a motor answers one request at a
+    // time, of the text api or for its status.
+    void set_lock(NamedLock* lock) { exchange_lock_ = lock; }
     uint8_t send_frame_id_ = 1; // command
     uint8_t recv_frame_id_ = 2; // status
     uint8_t send_recv_frame_id_ = 3; // command_status
     int fd_;
     int timeout_ms_ = 50;
-    LockFile* communication_lock_ = nullptr; // the MotorIP's
-    std::atomic<int> communication_lock_count_{};
 
     void register_parser_callbacks() {
         parser_.registerCallback(recv_frame_id_, [this](const uint8_t* buf, uint16_t len) { this->rx_callback(buf, len); });
@@ -61,13 +62,12 @@ class UDPFile : public TextFile {
     virtual ssize_t write_packet(const char* data, unsigned int length) override {
         // the motor answers this: read_packet() does not ask
         read_asks_ = false;
-        return write(data, length, true);
+        return send_packet(data, length, true);
     }
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool continued) override;
-    virtual void lock_exchange() override { lock_communication(); }
-    virtual void unlock_exchange() override { unlock_communication(); }
 
  private:
+    ssize_t send_packet(const char* data, unsigned int length, bool write_read);
     figure::ProtocolParser& parser_;
     std::condition_variable rx_data_cv_;
     std::mutex rx_data_cv_m_; // protects rx_data_cv_, rx_buf_, rx_received_ and rx_len_
@@ -112,12 +112,12 @@ class MotorIP : public Motor {
         realtime_communication_.register_parser_callbacks();
         open();
         motor_txt->fd_ = fd_;
-        motor_txt->communication_lock_ = communication_lock_.get();
+        motor_txt->set_lock(communication_lock_.get());
         motor_txt->addr_ = addr_;
         motor_txt->set_api_mode();
         realtime_communication_.fd_ = fd_;
         realtime_communication_.addr_ = addr_;
-        realtime_communication_.communication_lock_ = communication_lock_.get();
+        realtime_communication_.set_lock(communication_lock_.get());
         rx_thread_ = std::thread([this] { this->rx_data(); });
         connected_ = connect(identify);
     }
@@ -157,7 +157,7 @@ class MotorIP : public Motor {
     bool connected_ = false;
     UDPFile realtime_communication_; // relies on parser_
     // lock file to prevent multiple instances from using the same port
-    std::unique_ptr<LockFile> communication_lock_;
+    std::unique_ptr<NamedLock> communication_lock_;
 };
 
 }; // namespace obot

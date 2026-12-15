@@ -3,6 +3,7 @@
 #include "poll.h"
 #include <asm/termbits.h>
 
+#include <functional>
 #include <thread>
 #include <chrono>
 
@@ -14,19 +15,18 @@ MotorUARTRaw::MotorUARTRaw(std::string dev_path, uint32_t baud_rate) {
     if (result < 0) {
         throw RuntimeException("Error opening " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
     }
+    device_lock_ = std::make_unique<NamedLock>("uart:" + dev_path_);
     realtime_mailbox_.fd_ = fd_;
+    realtime_mailbox_.set_lock(device_lock_.get());
     motor_txt_ = std::move(std::unique_ptr<Mailbox>(new Mailbox()));
     Mailbox* text_mailbox = static_cast<Mailbox*>(motor_txt_.get());
     text_mailbox->fd_ = fd_;
+    text_mailbox->set_lock(device_lock_.get());
     text_mailbox->send_mailbox_ = 4;
     text_mailbox->recv_mailbox_ = 4;
     text_mailbox->send_recv_mailbox_ = 4;
-    // only one item can access uart devices due to protocol
-    set_exclusive_lock(dev_path_);
-    result = lock();
-    if (result < 0) {
-        throw RuntimeException("Error locking: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
-    }
+    // programs share the device: each exchange has the lock of it, see Mailbox
+    set_exclusive_lock("uart:" + dev_path_);
     set_baud_rate(baud_rate);
     // if (sync() < 0) {
     //   throw RuntimeException("Error syncing: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
@@ -89,10 +89,27 @@ ssize_t MotorUARTRaw::read() {
 }
 
 ssize_t MotorUARTRaw::write() {
+    if (!write_allowed()) {
+        return -1;
+    }
     return realtime_mailbox_.write((char*)&command_, sizeof(command_));
 }
 
+void Mailbox::flush() {
+    ::ioctl(fd_, TCFLSH, TCIFLUSH);
+}
+
+// the lock of an exchange for as long as this lives
+struct MailboxExchange {
+    explicit MailboxExchange(const std::function<void()>& unlock) :
+        unlock_(unlock) {}
+    ~MailboxExchange() { unlock_(); }
+    std::function<void()> unlock_;
+};
+
 ssize_t Mailbox::read(char* data, unsigned int length) {
+    lock_exchange();
+    const MailboxExchange exchange([this] { unlock_exchange(); });
     int retval;
     std::this_thread::sleep_for(std::chrono::microseconds(400));
     const uint8_t read_command[1] = {recv_mailbox_};
@@ -113,6 +130,8 @@ ssize_t Mailbox::read(char* data, unsigned int length) {
 }
 
 ssize_t Mailbox::write(const char* data, unsigned int length) {
+    lock_exchange();
+    const MailboxExchange exchange([this] { unlock_exchange(); });
     int retval;
     std::this_thread::sleep_for(std::chrono::microseconds(400));
     uint8_t write_command[1 + length];
@@ -127,6 +146,8 @@ ssize_t Mailbox::write(const char* data, unsigned int length) {
 }
 
 ssize_t Mailbox::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+    lock_exchange();
+    const MailboxExchange exchange([this] { unlock_exchange(); });
     uint8_t write_command[1 + length_out];
     write_command[0] = send_recv_mailbox_;
     std::this_thread::sleep_for(std::chrono::microseconds(1000));

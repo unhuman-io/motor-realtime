@@ -329,41 +329,6 @@ inline double& operator<<(double& d, TextAPIItem const& item) {
     return d;
 }
 
-static int get_lock_pid(int fd, pid_t* pid) {
-    struct flock lock;
-    lock.l_type = F_WRLCK;
-    lock.l_start = 0;
-    lock.l_whence = 0;
-    lock.l_len = 0;
-    int err = ::fcntl(fd, F_GETLK, &lock);
-    if (err == 0) {
-        if (lock.l_type == F_UNLCK) {
-            // no other program has it
-            return -1;
-        }
-        *pid = lock.l_pid;
-    }
-    return err;
-}
-
-// /tmp/obot.<name>.lock, which programs lock (lockf) to take turns at a device.
-class LockFile {
- public:
-    explicit LockFile(const std::string& name);
-    ~LockFile();
-    LockFile(const LockFile&) = delete;
-    LockFile& operator=(const LockFile&) = delete;
-    int lock();
-    int unlock();
-    const std::string& path() const { return path_; }
-    // for every user; -1 with errno
-    static int open_file(const std::string& path);
-
- private:
-    std::string path_;
-    int fd_ = -1;
-};
-
 class Motor : public MotorDescription {
  public:
     enum MessagesCheck { NONE,

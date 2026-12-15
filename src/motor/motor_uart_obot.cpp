@@ -3,6 +3,8 @@
 #include "poll.h"
 #include <asm/termbits.h>
 #include <condition_variable>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
 
 #include <thread>
 #include <chrono>
@@ -11,8 +13,9 @@ namespace obot {
 
 class UartObotTextFile : public TextFile {
  public:
-    UartObotTextFile(figure::ProtocolParser& parser) :
-        parser_(parser) {}
+    UartObotTextFile(figure::ProtocolParser& parser, MotorUARTObot& motor) :
+        parser_(parser),
+        motor_(motor) {}
     void register_callbacks();
     virtual ssize_t read(char* data, unsigned int length) override;
     virtual ssize_t write(const char* data, unsigned int length) override;
@@ -25,6 +28,7 @@ class UartObotTextFile : public TextFile {
 
  private:
     figure::ProtocolParser& parser_;
+    MotorUARTObot& motor_;
     std::condition_variable rx_data_cv_;
     std::mutex rx_data_cv_m_; // protects rx_data_cv_, rx_buf_ and rx_len_
     uint8_t rx_buf_[1024];
@@ -41,7 +45,9 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
     if (result < 0) {
         throw RuntimeException("Error opening " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
     }
-    motor_txt_ = std::move(std::unique_ptr<UartObotTextFile>(new UartObotTextFile(parser_)));
+    device_lock_ = std::make_unique<NamedLock>("uart:" + dev_path_);
+    wake_fd_ = ::eventfd(0, EFD_NONBLOCK);
+    motor_txt_ = std::move(std::unique_ptr<UartObotTextFile>(new UartObotTextFile(parser_, *this)));
     UartObotTextFile* text_mailbox = static_cast<UartObotTextFile*>(motor_txt_.get());
     text_mailbox->fd_ = fd_;
     text_mailbox->register_callbacks();
@@ -56,12 +62,8 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
                                  rx_data_cv_.notify_one();
                              });
 
-    // only one item can access uart devices due to protocol
-    set_exclusive_lock(dev_path_);
-    result = lock();
-    if (result < 0) {
-        throw RuntimeException("Error locking: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
-    }
+    // programs share the device: each exchange has the lock of it, see begin_exchange()
+    set_exclusive_lock("uart:" + dev_path_);
     set_baud_rate(baud_rate);
 
     rx_thread_ = std::thread([this] { this->rx_data(); });
@@ -79,7 +81,44 @@ void MotorUARTObot::set_baud_rate(uint32_t baud_rate) {
     set_uart_baud_rate(fd_, dev_path_, baud_rate);
 }
 
+void MotorUARTObot::begin_exchange() {
+    exchange_locked_ = device_lock_->lock();
+    // what another program's exchange left in the port
+    ::ioctl(fd_, TCFLSH, TCIFLUSH);
+    {
+        std::lock_guard<std::mutex> lk(rx_m_);
+        rx_on_ = true;
+    }
+    rx_cv_.notify_all();
+}
+
+void MotorUARTObot::end_exchange() {
+    {
+        std::unique_lock<std::mutex> lk(rx_m_);
+        rx_on_ = false;
+        const uint64_t one = 1;
+        (void)!::write(wake_fd_, &one, sizeof(one));
+        // the port is not read from here on
+        rx_cv_.wait(lk, [this] { return rx_idle_ || terminate_; });
+    }
+    if (exchange_locked_) {
+        device_lock_->unlock();
+        exchange_locked_ = false;
+    }
+}
+
+// an exchange for as long as this lives
+struct UartExchange {
+    explicit UartExchange(MotorUARTObot& motor) :
+        motor_(motor) {
+        motor_.begin_exchange();
+    }
+    ~UartExchange() { motor_.end_exchange(); }
+    MotorUARTObot& motor_;
+};
+
 ssize_t MotorUARTObot::read() {
+    const UartExchange exchange(*this);
     uint8_t packet_size;
     uint8_t* packet_out = parser_.generatePacket(nullptr, 0, 2, &packet_size); // get status
     int retval = ::write(fd_, packet_out, packet_size);
@@ -108,6 +147,11 @@ ssize_t MotorUARTObot::read() {
 }
 
 ssize_t MotorUARTObot::write() {
+    if (!write_allowed()) {
+        return -1;
+    }
+    // nothing is answered: the lock, and no reading
+    const NamedLock::Guard lock(device_lock_.get());
     uint8_t packet_size;
     uint8_t* packet_out = parser_.generatePacket((uint8_t*)&command_, sizeof(command_), 1, &packet_size);
     int retval = ::write(fd_, packet_out, packet_size);
@@ -118,12 +162,31 @@ ssize_t MotorUARTObot::write() {
 }
 
 void MotorUARTObot::rx_data() {
-    while (1) {
+    while (!terminate_) {
+        {
+            // between exchanges: what comes in is not this program's
+            std::unique_lock<std::mutex> lk(rx_m_);
+            if (!rx_on_) {
+                rx_idle_ = true;
+                rx_cv_.notify_all();
+                rx_cv_.wait(lk, [this] { return rx_on_ || terminate_; });
+                rx_idle_ = false;
+                continue;
+            }
+        }
         // assume blocking i/o
-        pollfd tmp;
-        tmp.fd = fd_;
-        tmp.events = POLLIN;
-        int poll_result = ::poll(&tmp, 1, 5 /* ms */);
+        pollfd fds[2] = {};
+        fds[0].fd = fd_;
+        fds[0].events = POLLIN;
+        fds[1].fd = wake_fd_;
+        fds[1].events = POLLIN;
+        int poll_result = ::poll(fds, 2, 5 /* ms */);
+        if (poll_result > 0 && (fds[1].revents & POLLIN)) {
+            // the exchange is over
+            uint64_t count;
+            (void)!::read(wake_fd_, &count, sizeof(count));
+            continue;
+        }
         if (poll_result > 0) {
             int result = ::read(fd_, rx_lin_buffer_, RX_BUFFER_SIZE);
             // std::cout << "read result " << result << ", read idx " << current_read_idx_ << std::endl;
@@ -136,15 +199,19 @@ void MotorUARTObot::rx_data() {
             }
             parser_.process((current_read_idx_ - 1) % RX_BUFFER_SIZE);
         }
-        if (terminate_) {
-            return;
-        }
     }
 }
 
 MotorUARTObot::~MotorUARTObot() {
-    terminate_ = true;
+    {
+        std::lock_guard<std::mutex> lk(rx_m_);
+        terminate_ = true;
+    }
+    rx_cv_.notify_all();
+    const uint64_t one = 1;
+    (void)!::write(wake_fd_, &one, sizeof(one));
     rx_thread_.join(); // todo add timeout
+    ::close(wake_fd_);
 }
 
 void UartObotTextFile::register_callbacks() {
@@ -196,6 +263,7 @@ ssize_t UartObotTextFile::write(const char* data, unsigned int length) {
 }
 
 ssize_t UartObotTextFile::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+    const UartExchange exchange(motor_);
     int retval = write(data_out, length_out);
     if (retval < 0) {
         std::cerr << "writeread write error " << retval << std::endl;

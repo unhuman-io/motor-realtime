@@ -10,6 +10,10 @@ void set_uart_baud_rate(int fd, const std::string& dev_path, uint32_t baud_rate)
 
 class Mailbox : public TextFile {
  public:
+    // The lock of the device, for both mailboxes of a motor: programs take turns at an
+    // exchange, and what another left in the port is discarded first.
+    void set_lock(NamedLock* lock) { exchange_lock_ = lock; }
+    virtual void flush() override;
     virtual ssize_t read(char* data, unsigned int length) override;
     virtual ssize_t write(const char* data, unsigned int length) override;
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) override;
@@ -35,6 +39,7 @@ class MotorUARTRaw : public Motor {
     virtual ssize_t write() override;
 
  private:
+    std::unique_ptr<NamedLock> device_lock_;
     Mailbox realtime_mailbox_;
     uint32_t timeout_ms_ = 10;
 };
