@@ -139,6 +139,13 @@ host's ipc namespace (`docker run --ipc=host`).
 `logind.conf`, yes unless set), also while a program of that user runs. A program whose 
 semaphore is gone makes it again.
 
+The text api of a CAN node has such a lock of its own, always: a request and its answer 
+are one program's at a time, and a status read does not wait for it.
+
+`motor_util --lock` (`MotorManager::lock()`) keeps a CAN node to one program for 
+commands, as long as that program runs: the commands of another are not sent, and it 
+says which program has the lock. Reads and the text api stay open to all.
+
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
 - --frequency FLOAT           Read frequency in Hz

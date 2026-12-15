@@ -1,4 +1,6 @@
 #include "motor.h"
+#include <sys/ipc.h>
+#include <sys/sem.h>
 
 namespace obot {
 
@@ -230,6 +232,102 @@ int Motor::get_timeout_ms() const {
 }
 
 TextFile::~TextFile() {}
+
+// 'o' and a hash of the name
+key_t NamedLock::key(const std::string& name) {
+    uint32_t hash = 2166136261u;
+    for (unsigned char c : name) {
+        hash = (hash ^ c) * 16777619u;
+    }
+    return 0x6f000000 | ((hash ^ (hash >> 24)) & 0xffffff);
+}
+
+NamedLock::NamedLock(const std::string& name) :
+    name_(name) {
+    id_ = ::semget(key(name), 1, IPC_CREAT | 0666);
+    if (id_ < 0) {
+        std::cerr << "no lock " << name_ << ": " << strerror(errno) << std::endl;
+    }
+}
+
+// Free is 0, which is waited for and taken in one operation: a semaphore is free when it
+// is made. SEM_UNDO is what the kernel takes back. limit: nullptr to not wait at all.
+bool NamedLock::take(const struct timespec* limit) {
+    const short no_wait = limit == nullptr ? IPC_NOWAIT : 0;
+    struct sembuf take[2] = {{0, 0, no_wait}, {0, 1, static_cast<short>(SEM_UNDO | no_wait)}};
+    if (id_ >= 0 && ::semtimedop(id_, take, 2, limit) == 0) {
+        return true;
+    }
+    if (id_ >= 0 && (errno == EINVAL || errno == EIDRM)) {
+        // The semaphore is gone: systemd removes those of a user whose last session
+        // ends (RemoveIPC in logind.conf), also when a program of that user still runs.
+        id_ = ::semget(key(name_), 1, IPC_CREAT | 0666);
+        return id_ >= 0 && ::semtimedop(id_, take, 2, limit) == 0;
+    }
+    return false;
+}
+
+bool NamedLock::lock(std::chrono::milliseconds wait) {
+    if (!waits_) {
+        // gave up on it: only if it is free now
+        waits_ = take(nullptr);
+        return waits_;
+    }
+    const auto wait_end = std::chrono::steady_clock::now() + wait;
+    int error;
+    do {
+        const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(wait_end - std::chrono::steady_clock::now()).count();
+        const struct timespec limit = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
+        if (left > 0 && take(&limit)) {
+            return true;
+        }
+        error = left > 0 ? errno : EAGAIN;
+    } while (error == EINTR);
+    if (id_ >= 0) {
+        std::cerr << "lock " << name_ << ": " << (error == EAGAIN ? "another program has kept it for " + std::to_string(wait.count()) + " ms" : std::string(strerror(error)))
+                  << ", going on without it" << std::endl;
+        waits_ = false;
+    }
+    return false;
+}
+
+void NamedLock::unlock() {
+    // errno is that of what this was the lock of
+    const int locked_errno = errno;
+    struct sembuf give = {0, -1, SEM_UNDO};
+    ::semop(id_, &give, 1);
+    errno = locked_errno;
+}
+
+bool NamedLock::try_lock() {
+    return take(nullptr);
+}
+
+bool NamedLock::locked_by_other(pid_t* pid) const {
+    if (id_ < 0 || ::semctl(id_, 0, GETVAL) <= 0) {
+        return false;
+    }
+    // of the last operation, which took it
+    const pid_t holder = ::semctl(id_, 0, GETPID);
+    if (pid != nullptr) {
+        *pid = holder;
+    }
+    return holder != ::getpid();
+}
+
+void TextFile::lock_exchange() {
+    exchange_locked_ = exchange_lock_ != nullptr && exchange_lock_->lock();
+    if (exchange_lock_ != nullptr) {
+        flush();
+    }
+}
+
+void TextFile::unlock_exchange() {
+    if (exchange_locked_) {
+        exchange_lock_->unlock();
+        exchange_locked_ = false;
+    }
+}
 
 void TextFile::lock_fd(int fd) {
     ::lseek(fd, 0, SEEK_SET);
