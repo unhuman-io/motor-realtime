@@ -21,6 +21,15 @@ class UartObotTextFile : public TextFile {
     virtual ssize_t write(const char* data, unsigned int length) override;
     virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) override;
     void set_timeout_ms(int timeout_ms) { timeout_ms_ = timeout_ms; }
+    // the late answer to a request before is not the answer to the next one
+    void discard_received() {
+        {
+            std::lock_guard<std::mutex> lk(rx_data_request_cv_m_);
+            rx_data_request_ = false;
+        }
+        std::lock_guard<std::mutex> lk(rx_data_cv_m_);
+        rx_len_ = 0;
+    }
     uint8_t send_frame_id_ = 4; // text command
     uint8_t recv_frame_id_ = 5; // text response
     uint8_t send_recv_frame_id_ = 4; // both
@@ -45,8 +54,7 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
     if (result < 0) {
         throw RuntimeException("Error opening " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
     }
-    device_lock_ = std::make_unique<NamedLock>("uart:" + dev_path_);
-    wake_fd_ = ::eventfd(0, EFD_NONBLOCK);
+    device_lock_ = std::make_unique<NamedLock>(uart_lock_name(fd_, dev_path_));
     motor_txt_ = std::move(std::unique_ptr<UartObotTextFile>(new UartObotTextFile(parser_, *this)));
     UartObotTextFile* text_mailbox = static_cast<UartObotTextFile*>(motor_txt_.get());
     text_mailbox->fd_ = fd_;
@@ -63,9 +71,10 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
                              });
 
     // programs share the device: each exchange has the lock of it, see begin_exchange()
-    set_exclusive_lock("uart:" + dev_path_);
+    set_exclusive_lock(uart_lock_name(fd_, dev_path_));
     set_baud_rate(baud_rate);
 
+    wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     rx_thread_ = std::thread([this] { this->rx_data(); });
 
     read_description();
@@ -86,10 +95,29 @@ void MotorUARTObot::begin_exchange() {
     // what another program's exchange left in the port
     ::ioctl(fd_, TCFLSH, TCIFLUSH);
     {
-        std::lock_guard<std::mutex> lk(rx_m_);
+        std::unique_lock<std::mutex> lk(rx_m_);
+        // and what the exchange before left here, while the port is not read
+        rx_cv_.wait(lk, [this] { return rx_idle_ || terminate_; });
+        discard_received();
         rx_on_ = true;
     }
     rx_cv_.notify_all();
+}
+
+void MotorUARTObot::discard_received() {
+    // A part of a packet, whose rest the parser would wait for: it skips zeros.
+    std::memset(rx_buffer_, 0, RX_BUFFER_SIZE);
+    {
+        std::lock_guard<std::mutex> lk(rx_data_request_cv_m_);
+        rx_data_request_ = false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(rx_data_cv_m_);
+        rx_len_ = 0;
+    }
+    if (motor_txt_) {
+        static_cast<UartObotTextFile*>(motor_txt_.get())->discard_received();
+    }
 }
 
 void MotorUARTObot::end_exchange() {

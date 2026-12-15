@@ -7,6 +7,8 @@ namespace obot {
 
 // any rate, not only the standard ones; throws
 void set_uart_baud_rate(int fd, const std::string& dev_path, uint32_t baud_rate);
+// The lock of a uart device: by the device, so that every path to it gives the same one.
+std::string uart_lock_name(int fd, const std::string& dev_path);
 
 class Mailbox : public TextFile {
  public:

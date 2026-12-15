@@ -1,5 +1,6 @@
 #include "motor_uart.h"
 #include <errno.h>
+#include <sys/stat.h>
 #include "poll.h"
 #include <asm/termbits.h>
 
@@ -9,13 +10,21 @@
 
 namespace obot {
 
+std::string uart_lock_name(int fd, const std::string& dev_path) {
+    struct stat st = {};
+    if (::fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) {
+        return "uart:" + dev_path;
+    }
+    return "uart:" + std::to_string(st.st_rdev);
+}
+
 MotorUARTRaw::MotorUARTRaw(std::string dev_path, uint32_t baud_rate) {
     dev_path_ = dev_path;
     int result = open();
     if (result < 0) {
         throw RuntimeException("Error opening " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
     }
-    device_lock_ = std::make_unique<NamedLock>("uart:" + dev_path_);
+    device_lock_ = std::make_unique<NamedLock>(uart_lock_name(fd_, dev_path_));
     realtime_mailbox_.fd_ = fd_;
     realtime_mailbox_.set_lock(device_lock_.get());
     motor_txt_ = std::move(std::unique_ptr<Mailbox>(new Mailbox()));
@@ -26,7 +35,7 @@ MotorUARTRaw::MotorUARTRaw(std::string dev_path, uint32_t baud_rate) {
     text_mailbox->recv_mailbox_ = 4;
     text_mailbox->send_recv_mailbox_ = 4;
     // programs share the device: each exchange has the lock of it, see Mailbox
-    set_exclusive_lock("uart:" + dev_path_);
+    set_exclusive_lock(uart_lock_name(fd_, dev_path_));
     set_baud_rate(baud_rate);
     // if (sync() < 0) {
     //   throw RuntimeException("Error syncing: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));

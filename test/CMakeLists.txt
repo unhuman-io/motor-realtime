@@ -37,6 +37,10 @@ add_executable(test_named_lock test_named_lock.cpp)
 target_link_libraries(test_named_lock motor_manager)
 add_test(NAME test_named_lock COMMAND test_named_lock)
 
+add_executable(test_uart_obot_exchange test_uart_obot_exchange.cpp)
+target_link_libraries(test_uart_obot_exchange motor_manager util)
+add_test(NAME test_uart_obot_exchange COMMAND test_uart_obot_exchange)
+
 if(TARGET motor_util)
     add_test(NAME motor_util_error_exit_code COMMAND motor_util --can nosuchif0:1)
     set_tests_properties(motor_util_error_exit_code PROPERTIES WILL_FAIL TRUE)

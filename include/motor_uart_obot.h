@@ -28,6 +28,7 @@ class MotorUARTObot : public Motor {
     void end_exchange();
 
  private:
+    void discard_received();
     uint32_t timeout_ms_ = 10;
     const static uint32_t RX_BUFFER_SIZE = 2048;
     uint8_t rx_buffer_[RX_BUFFER_SIZE];
