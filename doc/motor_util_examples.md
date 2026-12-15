@@ -117,22 +117,27 @@ A node answers a request for its status with a frame of the same CAN id as the
 request. If two programs ask one node at the same time, a request can go out while 
 the node sends an answer: the two frames destroy each other and are sent again, and 
 a node that this happens to often enough leaves the bus until it is reset. 
-`motor_util` therefore takes turns with other programs, by a lock on a file in `/tmp` 
-for each request and the wait for its answer (also when it looks for the nodes). 
-That costs a read a few us. `--no-can-lock` leaves it out. A program that does not 
-get the lock within 1 s (the one that has it is stopped, with ctrl-z for example) says 
-so and goes on without it. A program that uses the 
-library gets the lock with `MotorCAN::set_lock_requests(true)`, and it only helps 
-between programs that all have it.
+`motor_util` therefore takes turns with other programs, by a lock for each request 
+and the wait for its answer (also when it looks for the nodes). That costs a read a 
+few us. `--no-can-lock` leaves it out. A program that uses the library gets the lock 
+with `MotorCAN::set_lock_requests(true)`, and it only helps between programs that all 
+have it, of a version with the same lock.
 
-The lock has no order and no priority:
-- A program that reads as fast as the node answers (`--frequency` above what the bus 
-gives) takes the lock again right away, so another program gets few turns, and none 
-if both run `--scheduler fifo` on the same `--cpu`. At a frequency that the bus keeps 
-up with, every program gets its rate.
-- A program holds the lock until it has its answer. One with ordinary scheduling on a 
-busy computer can be kept off its cpu for milliseconds at that point, and a realtime 
-program that asks the same node waits as long.
+The lock is a System V semaphore (`ipcs -s` lists them, with keys that start `0x6f`), 
+which the programs get in the order they ask:
+- Two programs that both read as fast as the node answers (`--frequency` above what 
+the bus gives) get every other turn, and three every third.
+- The semaphore of a program that ends with it, however it ends, is free again. A 
+program that is stopped with it (ctrl-z) keeps it: another that does not get the lock 
+within 1 s says so and goes on without it.
+- There is no priority. A realtime program waits for the turn of each program that 
+asked before it, and for one with ordinary scheduling that a busy computer keeps off 
+its cpu while it has the lock.
+- Programs in a container share it with those outside only if the container has the 
+host's ipc namespace (`docker run --ipc=host`).
+- systemd removes the semaphores of a user whose last session ends (`RemoveIPC` in 
+`logind.conf`, yes unless set), also while a program of that user runs. A program whose 
+semaphore is gone makes it again.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
