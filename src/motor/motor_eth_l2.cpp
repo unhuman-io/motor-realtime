@@ -386,8 +386,7 @@ class L2File : public TextFile {
     }
 
     // The lock of an exchange, which also removes the packets that other programs
-    // left. write() takes it and the read after it lets go of it: once each, however
-    // they are called.
+    // left. Taken and let go of once, however the functions below are called.
     void lock() {
         if (!held_) {
             TextFile::lock_exchange();
@@ -479,6 +478,14 @@ class L2File : public TextFile {
         length = std::min(static_cast<unsigned int>(payload.length), length);
         std::memcpy(data, &frame.payload[PAYLOAD_HEADER_SIZE], length);
         return length;
+    }
+
+    // Waits for a frame and leaves it to be read. False if none came.
+    bool wait_for_frame() {
+        pollfd poll_fd{
+            .fd = fd_,
+            .events = POLLIN};
+        return poll(&poll_fd, 1, timeout_ms_) > 0;
     }
 
     // unlocks what write() locked
@@ -638,11 +645,6 @@ void MotorEthL2::open() {
 ssize_t MotorEthL2::read() {
     L2Frame frame_in;
     int nbytes = 0;
-    // also ends the exchange of a write() that asked for the status
-    struct Unlock {
-        L2File* file;
-        ~Unlock() { file->unlock(); }
-    } unlock_at_end{realtime_file_.get()};
     if (int retval = realtime_file_->_read(reinterpret_cast<char*>(&frame_in), sizeof(frame_in), send_read_request_);
         retval < 0) {
         throw RuntimeErrnoException("Error on EthL2 read");
@@ -665,10 +667,12 @@ ssize_t MotorEthL2::write() {
     } else {
         nbytes = retval;
     }
-    if (!cmd_status_req_) {
-        // nothing is answered: the exchange is over
-        realtime_file_->unlock();
+    if (cmd_status_req_) {
+        // The status in answer ends the exchange. It is left for read(), which may come
+        // much later or not at all, so the lock is not kept for it.
+        realtime_file_->wait_for_frame();
     }
+    realtime_file_->unlock();
     return nbytes;
 }
 
