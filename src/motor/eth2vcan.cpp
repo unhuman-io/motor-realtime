@@ -42,25 +42,35 @@ int open_vcan(std::string interface) {
     struct sockaddr_can addr;
     struct ifreq ifr;
     int canfd_on = 1;
+    // ifr_name has room for the name of an interface and no more
+    if (interface.size() >= sizeof(ifr.ifr_name)) {
+        throw RuntimeException("No CAN interface " + interface);
+    }
     int fd;
     if ((fd = socket(PF_CAN, SOCK_RAW, CAN_RAW)) == -1) {
         throw RuntimeErrnoException("Error opening socket for " + interface);
     }
+    // an error from here on is with the socket closed
+    auto error = [&](const std::string& what) {
+        RuntimeErrnoException e(what + " " + interface);
+        ::close(fd);
+        return e;
+    };
     if (setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &canfd_on, sizeof(canfd_on))) {
-        throw RuntimeErrnoException("Error enabling canfd for " + interface);
+        throw error("Error enabling canfd for");
     }
 
     strcpy(ifr.ifr_name, interface.c_str());
 
     if (ioctl(fd, SIOCGIFINDEX, &ifr)) {
-        throw RuntimeErrnoException("Error getting ifindex for " + interface);
+        throw error("Error getting ifindex for");
     }
 
     addr.can_family = AF_CAN;
     addr.can_ifindex = ifr.ifr_ifindex;
 
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) == -1) {
-        throw RuntimeErrnoException("Error binding " + interface);
+        throw error("Error binding");
     }
     return fd;
 }

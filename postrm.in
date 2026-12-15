@@ -1,0 +1,7 @@
+#!/bin/bash
+
+# the list that postinst wrote for apport
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -f /etc/apport/report-ignore/motor-realtime /etc/apport/blacklist.d/motor-realtime
+fi
+exit 0

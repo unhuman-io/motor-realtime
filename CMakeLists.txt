@@ -43,7 +43,8 @@ if(NOT CPACK_PACKAGING_INSTALL_PREFIX)
     set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
 endif()
 configure_file(postinst.in postinst @ONLY)
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA postinst)
+configure_file(postrm.in postrm @ONLY)
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_BINARY_DIR}/postinst;${CMAKE_CURRENT_BINARY_DIR}/postrm")
 # Some 32 bit targets (armv6) have no instructions for a 64 bit atomic: there a
 # std::atomic of a 64 bit type calls libatomic, which then is linked (ATOMIC_LIBRARY) and
 # has to be on the host the package is installed to.

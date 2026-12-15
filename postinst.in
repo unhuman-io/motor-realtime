@@ -14,4 +14,17 @@ set_capabilities() {
 }
 set_capabilities motor_util cap_net_raw,cap_sys_nice,cap_ipc_lock
 set_capabilities eth2vcan cap_net_raw
+
+# Ubuntu's crash reporter (apport) opens a dialog when a program of a package ends by
+# a signal. Not for these, which are run from a terminal and have said what was wrong:
+# their paths go in the list of programs that apport ignores. Where that list is
+# depends on the version of apport; postrm takes the file away again.
+for list in /etc/apport/report-ignore /etc/apport/blacklist.d; do
+    if [ -d $list ]; then
+        for program in motor_util eth2vcan motor_usbmon; do
+            echo @CPACK_PACKAGING_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@/$program
+        done > $list/motor-realtime
+        break
+    fi
+done
 exit 0

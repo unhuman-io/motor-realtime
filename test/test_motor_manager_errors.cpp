@@ -4,6 +4,7 @@
 #undef NDEBUG
 #endif
 #include "motor_manager.h"
+#include "motor_can.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -167,6 +168,18 @@ static void test_fresh() {
 }
 
 int main() {
+    // A name that is too long for an interface (a typo on the command line) is an error
+    // and not a write past where its name goes. So is one that is no interface.
+    for (const std::string name : {"log=I like to each cheese", "nocan0"}) {
+        bool thrown = false;
+        try {
+            MotorCAN::open_socket(name);
+        } catch (RuntimeException& e) {
+            thrown = true;
+        }
+        assert(thrown);
+    }
+
     test_write();
     test_no_throw();
     test_fresh();
