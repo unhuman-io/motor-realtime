@@ -269,7 +269,7 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
     if (lock_requests_) {
         status_lock_ = std::make_unique<NamedLock>(node + ".status");
     }
-    exclusive_lock_ = std::make_unique<NamedLock>(node + ".exclusive");
+    set_exclusive_lock(node);
 }
 
 uint32_t MotorCAN::timeout_ms_ = 10;
@@ -416,32 +416,10 @@ ssize_t MotorCAN::read() {
     return nbytes;
 }
 
-int MotorCAN::lock() {
-    if (exclusive_lock_->try_lock()) {
-        return 0;
-    }
-    pid_t pid = 0;
-    std::cerr << "error locking " << name();
-    if (exclusive_lock_->locked_by_other(&pid)) {
-        std::cerr << ", already locked by process: " << pid;
-    }
-    std::cerr << std::endl;
-    errno = EBUSY;
-    return -1;
-}
-
 ssize_t MotorCAN::write() {
-    // not while another program has the node to itself for commands, see lock()
-    pid_t pid = 0;
-    if (exclusive_lock_->locked_by_other(&pid)) {
-        if (!no_write_) {
-            std::cerr << "motor " << name() << " locked by process: " << pid << ", not writeable" << std::endl;
-        }
-        no_write_ = true;
-        errno = EBUSY;
+    if (!write_allowed()) {
         return -1;
     }
-    no_write_ = false;
     struct canfd_frame frame = {
         // 1 : command, 2: command/req status
         .can_id = ((cmd_status_req_ ? 2 : 1) << 7) | devnum_,

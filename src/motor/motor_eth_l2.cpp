@@ -202,14 +202,17 @@ std::vector<std::string> get_eth_interfaces() {
 
 class L2File : public TextFile {
  public:
-    L2File(std::string interface, mac_t dst_mac, L2MessageType cmd_type, L2MessageType cmd_status_type, L2MessageType status_type) :
+    // lock: of the node, for all that is asked of it. Its text api and its status are
+    // not asked at the same time: a status request that comes with a text request is at
+    // times not answered. Without one the file has a lock of its own.
+    L2File(std::string interface, mac_t dst_mac, L2MessageType cmd_type, L2MessageType cmd_status_type, L2MessageType status_type, NamedLock* lock = nullptr) :
         cmd_type_(cmd_type),
         cmd_status_type_(cmd_status_type),
         status_type_(status_type),
         dst_mac_(dst_mac),
         interface_(interface),
-        // lock file to prevent multiple instances at the same time
-        lock_file_(get_primary_ifname(interface) + "-" + mac2str(dst_mac)) {
+        own_lock_(lock == nullptr ? std::make_unique<NamedLock>(lock_name(interface, dst_mac)) : nullptr) {
+        exchange_lock_ = lock == nullptr ? own_lock_.get() : lock;
         // a throw from here on skips ~L2File
         try {
             open();
@@ -267,6 +270,7 @@ class L2File : public TextFile {
     // Without this, every constructed L2File leaks its socket: a long-lived process that
     // probes many addresses exhausts its descriptor table.
     ~L2File() override {
+        unlock();
         close();
     }
 
@@ -381,20 +385,33 @@ class L2File : public TextFile {
         }
     }
 
-    // use a lock file to provide exclusive access to the device during a
-    // write followed by read interface to the text api
-    int lock() {
-        int err = lock_file_.lock();
-        // remove all extra packets from other processes
-        flush();
-        return err;
+    // The lock of an exchange, which also removes the packets that other programs
+    // left. write() takes it and the read after it lets go of it: once each, however
+    // they are called.
+    void lock() {
+        if (!held_) {
+            TextFile::lock_exchange();
+            held_ = true;
+        }
     }
 
-    int unlock() {
-        return lock_file_.unlock();
+    void unlock() {
+        if (held_) {
+            TextFile::unlock_exchange();
+            held_ = false;
+        }
     }
 
     ssize_t _read(char* data, unsigned int length, bool request = false, bool flush = true, unsigned int more_timeout_ms = 0) {
+        // a request and its answer are an exchange: unlocked also when this throws
+        struct Unlock {
+            L2File* file;
+            ~Unlock() {
+                if (file != nullptr) {
+                    file->unlock();
+                }
+            }
+        } unlock_at_end{request ? this : nullptr};
         if (request) {
             lock();
             TopicId topic_id{
@@ -448,9 +465,6 @@ class L2File : public TextFile {
             nbytes = ::read(fd_, &frame, sizeof(frame));
         }
 
-        if (request) {
-            unlock();
-        }
         if (nbytes <= 0) {
             throw RuntimeErrnoException("eth read error " + name());
         }
@@ -548,7 +562,13 @@ class L2File : public TextFile {
     L2Frame l2_frame_out_;
     uint8_t node_id_;
 
-    LockFile lock_file_;
+    static std::string lock_name(const std::string& interface, const mac_t& mac) {
+        return get_primary_ifname(interface) + "-" + mac2str(mac);
+    }
+
+ private:
+    std::unique_ptr<NamedLock> own_lock_;
+    bool held_ = false;
 };
 
 MotorEthL2::MotorEthL2(std::string address, bool identify) {
@@ -568,7 +588,7 @@ MotorEthL2::MotorEthL2(std::string address, bool identify) {
     if (interface == "any") {
         auto interfaces = get_eth_interfaces();
         for (auto& tmp_interface : interfaces) {
-            auto motor_txt = L2File(tmp_interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE);
+            L2File motor_txt(tmp_interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE);
             try {
                 std::string str_out = "messages_version";
                 char str_in[64];
@@ -584,10 +604,12 @@ MotorEthL2::MotorEthL2(std::string address, bool identify) {
 
     base_path_ = interface;
 
-    realtime_file_ = std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_CMD, L2MessageType::OBOT_CMD_STATUS, L2MessageType::OBOT_STATUS));
+    node_lock_ = std::make_unique<NamedLock>(L2File::lock_name(interface, dst_mac));
+    realtime_file_ = std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_CMD, L2MessageType::OBOT_CMD_STATUS, L2MessageType::OBOT_STATUS, node_lock_.get()));
+    set_exclusive_lock(L2File::lock_name(interface, dst_mac));
     open();
 
-    motor_txt_ = std::move(std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE)));
+    motor_txt_ = std::move(std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE, node_lock_.get())));
 
     if (identify) {
         read_description();
@@ -598,7 +620,10 @@ MotorEthL2::MotorEthL2(std::string address, bool identify) {
     connected_ = true;
 }
 
-MotorEthL2::~MotorEthL2() {}
+MotorEthL2::~MotorEthL2() {
+    // before the lock that it uses
+    motor_txt_.reset();
+}
 
 uint32_t MotorEthL2::timeout_ms_ = 10;
 void MotorEthL2::set_timeout_ms(int timeout_ms) {
@@ -613,6 +638,11 @@ void MotorEthL2::open() {
 ssize_t MotorEthL2::read() {
     L2Frame frame_in;
     int nbytes = 0;
+    // also ends the exchange of a write() that asked for the status
+    struct Unlock {
+        L2File* file;
+        ~Unlock() { file->unlock(); }
+    } unlock_at_end{realtime_file_.get()};
     if (int retval = realtime_file_->_read(reinterpret_cast<char*>(&frame_in), sizeof(frame_in), send_read_request_);
         retval < 0) {
         throw RuntimeErrnoException("Error on EthL2 read");
@@ -624,12 +654,20 @@ ssize_t MotorEthL2::read() {
 }
 
 ssize_t MotorEthL2::write() {
+    if (!write_allowed()) {
+        return -1;
+    }
     int nbytes = 0;
     if (int retval = realtime_file_->write(reinterpret_cast<const char*>(&command_), sizeof(command_), cmd_status_req_);
         retval < 0) {
+        realtime_file_->unlock();
         throw RuntimeErrnoException("Error on EthL2 write");
     } else {
         nbytes = retval;
+    }
+    if (!cmd_status_req_) {
+        // nothing is answered: the exchange is over
+        realtime_file_->unlock();
     }
     return nbytes;
 }

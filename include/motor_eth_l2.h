@@ -36,6 +36,8 @@ class MotorEthL2 : public Motor {
     std::string intf_;
     static uint32_t timeout_ms_;
     bool connected_ = false;
+    // of the node: the lock of both files, declared before them
+    std::unique_ptr<NamedLock> node_lock_;
     std::unique_ptr<L2File> realtime_file_;
     bool send_read_request_ = true;
 };

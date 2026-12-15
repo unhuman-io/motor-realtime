@@ -14,6 +14,7 @@ static std::string udev_device_check_and_get_sysattr_value(struct udev_device* d
 
 Motor::Motor(std::string dev_path) {
     dev_path_ = dev_path;
+    set_exclusive_lock(dev_path_);
     struct udev* udev = udev_new();
     struct udev_device* dev = udev_device_new_from_subsystem_sysname(udev, "usbmisc", basename(const_cast<char*>(dev_path.c_str())));
     if (!dev) {
@@ -42,6 +43,37 @@ Motor::Motor(std::string dev_path) {
 }
 
 Motor::~Motor() { close(); }
+
+void Motor::set_exclusive_lock(const std::string& device) {
+    exclusive_lock_ = std::make_unique<NamedLock>(device + ".exclusive");
+}
+
+int Motor::lock() {
+    if (!exclusive_lock_ || exclusive_lock_->try_lock()) {
+        return 0;
+    }
+    pid_t pid = 0;
+    if (!exclusive_lock_->locked_by_other(&pid)) {
+        // this program has it already
+        return 0;
+    }
+    std::cerr << "error locking " << name() << ", already locked by process: " << pid << std::endl;
+    errno = EBUSY;
+    return -1;
+}
+
+bool Motor::write_allowed() {
+    pid_t pid = 0;
+    const bool refused = exclusive_lock_ && exclusive_lock_->locked_by_other(&pid);
+    if (refused && !write_refused_) {
+        std::cerr << "motor " << name() << " locked by process: " << pid << ", not writeable" << std::endl;
+    }
+    write_refused_ = refused;
+    if (refused) {
+        errno = EBUSY;
+    }
+    return !refused;
+}
 
 bool Motor::read_description(bool all, bool messages_version_needed) {
     messages_version_ = operator[]("messages_version").get();
@@ -330,7 +362,7 @@ bool NamedLock::locked_by_other(pid_t* pid) const {
 
 void TextFile::lock_exchange() {
     exchange_locked_ = exchange_lock_ != nullptr && exchange_lock_->lock();
-    if (exchange_lock_ != nullptr) {
+    if (exchange_lock_ != nullptr && flush_after_lock_) {
         flush();
     }
 }
@@ -339,20 +371,6 @@ void TextFile::unlock_exchange() {
     if (exchange_locked_) {
         exchange_lock_->unlock();
         exchange_locked_ = false;
-    }
-}
-
-void TextFile::lock_fd(int fd) {
-    ::lseek(fd, 0, SEEK_SET);
-    if (lockf(fd, F_LOCK, 0) < 0) {
-        throw RuntimeErrnoException("error locking");
-    }
-}
-
-void TextFile::unlock_fd(int fd) {
-    ::lseek(fd, 0, SEEK_SET);
-    if (lockf(fd, F_ULOCK, 0) < 0) {
-        throw RuntimeErrnoException("error unlocking");
     }
 }
 

@@ -22,6 +22,7 @@ MotorUARTRaw::MotorUARTRaw(std::string dev_path, uint32_t baud_rate) {
     text_mailbox->recv_mailbox_ = 4;
     text_mailbox->send_recv_mailbox_ = 4;
     // only one item can access uart devices due to protocol
+    set_exclusive_lock(dev_path_);
     result = lock();
     if (result < 0) {
         throw RuntimeException("Error locking: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
