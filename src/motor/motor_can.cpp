@@ -381,33 +381,41 @@ int MotorCAN::open_socket(std::string if_name) {
     struct ifreq ifr;
     int canfd_on = 1;
 
-    const char* ifname = if_name.c_str();
+    // ifr_name has room for the name of an interface and no more: what else is given
+    // as one (a typo on the command line) is none
+    if (if_name.size() >= sizeof(ifr.ifr_name)) {
+        throw RuntimeException("No CAN interface " + if_name);
+    }
 
     int fd;
     if ((fd = socket(PF_CAN, SOCK_RAW, CAN_RAW)) == -1) {
         throw RuntimeException("Error opening socket for " + if_name + ": " + std::to_string(errno) + ": " + strerror(errno));
     }
+    // an error from here on is with the socket closed
+    auto error = [&](const std::string& what) {
+        const int e = errno;
+        ::close(fd);
+        return RuntimeException(what + " " + if_name + ": " + std::to_string(e) + ": " + strerror(e));
+    };
     if (setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &canfd_on, sizeof(canfd_on))) {
-        throw RuntimeException("Error enabling canfd for " + if_name + ": " + std::to_string(errno) + ": " + strerror(errno));
+        throw error("Error enabling canfd for");
     }
 
-    strcpy(ifr.ifr_name, ifname);
+    strcpy(ifr.ifr_name, if_name.c_str());
 
     if (if_name == "any") {
         ifr.ifr_ifindex = 0;
     } else {
         if (ioctl(fd, SIOCGIFINDEX, &ifr)) {
-            throw RuntimeException("Error getting ifindex for " + if_name + ": " + std::to_string(errno) + ": " + strerror(errno));
+            throw error("Error getting ifindex for");
         }
     }
 
     addr.can_family = AF_CAN;
     addr.can_ifindex = ifr.ifr_ifindex;
 
-    // printf("%s at index %d\n", ifname, ifr.ifr_ifindex);
-
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) == -1) {
-        throw RuntimeException("Error binding " + if_name + ": " + std::to_string(errno) + ": " + strerror(errno));
+        throw error("Error binding");
     }
     return fd;
 }

@@ -50,6 +50,10 @@ int open_vcan(std::string interface) {
         throw RuntimeErrnoException("Error enabling canfd for " + interface);
     }
 
+    if (interface.size() >= sizeof(ifr.ifr_name)) {
+        ::close(fd);
+        throw RuntimeException("No CAN interface " + interface);
+    }
     strcpy(ifr.ifr_name, interface.c_str());
 
     if (ioctl(fd, SIOCGIFINDEX, &ifr)) {
