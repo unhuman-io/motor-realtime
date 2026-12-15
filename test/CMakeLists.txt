@@ -9,6 +9,9 @@ add_test(NAME test_simulated_motor COMMAND test_simulated_motor)
 add_executable(test_realtime_thread test_realtime_thread.cpp)
 target_link_libraries(test_realtime_thread motor_manager)
 add_test(NAME test_realtime_thread COMMAND test_realtime_thread)
+# It asserts how a thread keeps time. CI runs it on its own runner and leaves it out on
+# the shared ones (ctest -LE timing), where a pause of a millisecond fails it.
+set_tests_properties(test_realtime_thread PROPERTIES LABELS timing)
 
 add_executable(test_motor test_motor.cpp)
 target_link_libraries(test_motor motor_manager)
