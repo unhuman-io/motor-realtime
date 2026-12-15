@@ -28,44 +28,16 @@ namespace obot {
 
 class CANFile : public TextFile {
  public:
+    // lock file to prevent multiple instances at the same time
     CANFile(std::string ifname, uint32_t devnum) :
-        devnum_(devnum) {
+        devnum_(devnum),
+        lock_file_(ifname + ":" + std::to_string(devnum)) {
         ifname_ = ifname;
-
-        // lock file to prevent multiple instances at the same time
-        lock_file_ = "/tmp/obot." + ifname + ":" + std::to_string(devnum) + ".lock";
-        fd_lock_ = ::open(lock_file_.c_str(), O_CREAT | O_RDWR, 0666);
-        if (fd_lock_ >= 0) {
-            // The lock is shared by every program that talks to this node, whoever runs
-            // it. Without this the file keeps the creator's umask, and a service running
-            // as another user cannot open the node after root has used motor_util on it.
-            // (Fails, harmlessly, for a file that someone else created.)
-            (void)!::fchmod(fd_lock_, 0666);
-        }
-        if (fd_lock_ < 0) {
-            throw RuntimeException("Error opening lock file " + lock_file_ + ":" + std::to_string(errno) + ": " + strerror(errno));
-        }
-        int err = ::lseek(fd_lock_, 0, SEEK_SET);
-        if (err < 0) {
-            ::close(fd_lock_);
-            throw RuntimeException("Error lseek lock file " + lock_file_ + ": " + std::to_string(errno) + ": " + strerror(errno));
-        }
-        try {
-            open();
-        } catch (...) {
-            ::close(fd_lock_);
-            throw;
-        }
+        open();
     }
 
-    // Both descriptors belong to this object: the lock file and the CAN socket. A destroyed
-    // CANFile used to leave both open until the process exited.
     ~CANFile() override {
         close();
-        if (fd_lock_ >= 0) {
-            ::close(fd_lock_);
-            fd_lock_ = -1;
-        }
     }
 
     void open() {
@@ -111,16 +83,7 @@ class CANFile : public TextFile {
     // use a lock file to provide exclusive access to the CAN device during a
     // write followed by read interface to the text api
     int lock() {
-        int err = lockf(fd_lock_, F_LOCK, 1);
-        if (err) {
-            std::cerr << "error locking " + lock_file_;
-            pid_t pid;
-            int err2 = get_lock_pid(fd_lock_, &pid);
-            if (err2 == 0) {
-                std::cerr << ", already locked by process: " << pid;
-            }
-            std::cerr << std::endl;
-        }
+        int err = lock_file_.lock();
         // option 1: open and close the socket - throughput at 600 packets/second
         // option 2: flush the socket - throughput at 620 packets/second
         // open();
@@ -129,29 +92,48 @@ class CANFile : public TextFile {
     }
 
     int unlock() {
-        // close();
-        int err = lockf(fd_lock_, F_ULOCK, 0);
-        if (err) {
-            std::cerr << "error unlocking " + lock_file_;
-            pid_t pid;
-            int err2 = get_lock_pid(fd_lock_, &pid);
-            if (err2 == 0) {
-                std::cerr << ", locked by process: " << pid;
-            }
-            std::cerr << std::endl;
-        }
-        return err;
+        return lock_file_.unlock();
     }
 
-    ssize_t _read(char* data, unsigned int length) {
+    // unlocks what write() locked
+    virtual ssize_t read(char* data, unsigned int length) {
+        ssize_t retval;
+        try {
+            retval = read_response(data, length);
+        } catch (...) {
+            unlock();
+            throw;
+        }
+        unlock();
+        return retval;
+    }
+
+    virtual ssize_t write(const char* data, unsigned int length) {
+        lock();
+        try {
+            return write_packet(data, length);
+        } catch (...) {
+            unlock();
+            throw;
+        }
+    }
+
+    virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+        return exchange(data_out, length_out, data_in, length_in);
+    }
+
+ protected:
+    virtual void lock_exchange() override { lock(); }
+    virtual void unlock_exchange() override { unlock(); }
+
+    virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         struct canfd_frame frame;
         pollfd tmp;
         tmp.fd = fd_;
         tmp.events = POLLIN;
-        int count = 0;
         int nbytes = 0;
         int length_recv = 0;
-        int poll_result = ::poll(&tmp, 1, timeout_ms_ /* ms */);
+        int poll_result = ::poll(&tmp, 1, timeout_ms_ + more_timeout_ms /* ms */);
         int can_id = 5 << 7 | devnum_;
         if (poll_result > 0) {
             nbytes = ::read(fd_, &frame, sizeof(struct canfd_frame));
@@ -176,68 +158,7 @@ class CANFile : public TextFile {
         return length_recv;
     }
 
-    virtual ssize_t read(char* data, unsigned int length) {
-        ssize_t retval = _read(data, length);
-
-        if (retval >= sizeof(APIControlPacket) && data[0] == 0) {
-            // a control packet
-            APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(data);
-            if (packet->type == TIMEOUT_REQUEST) {
-                // timeout request
-                if (retval == sizeof(APIControlPacket)) {
-                    // timeout request
-                    // retriggers the read with the new timeout
-                    uint32_t old_timeout_ms = timeout_ms_;
-                    timeout_ms_ += packet->timeout_request.timeout_us / 1000;
-                    ssize_t retval = read(data, length);
-                    timeout_ms_ = old_timeout_ms;
-                    return retval;
-                }
-            } else if (packet->type == LONG_PACKET) {
-                // long packet
-                uint16_t total_length = packet->long_packet.total_length;
-                uint16_t packet_number = packet->long_packet.packet_number;
-                const uint8_t header_size = sizeof(APIControlPacket);
-                uint16_t total_count_received = retval - header_size;
-                if (total_length > length) {
-                    // too long
-                    return -EINVAL;
-                }
-                std::memmove(data, data + header_size, total_count_received);
-                while (total_length > total_count_received) {
-                    // assemble multiple packets
-                    char* data_ptr = data + total_count_received;
-                    retval = _read(data_ptr, length);
-                    if (retval < 0) {
-                        return retval;
-                    }
-                    APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(data_ptr);
-                    if (packet->type != LONG_PACKET) {
-                        std::cerr << "Error: expected long packet, got " << packet->type << std::endl;
-                        return -EINVAL;
-                    }
-                    if (packet->long_packet.packet_number != ++packet_number) {
-                        std::cerr << "Error: expected packet number " << packet_number << ", got " << packet->long_packet.packet_number << std::endl;
-                        return -EINVAL;
-                    }
-                    //std::cout << packet->long_packet.packet_number << retval << std::endl;
-                    total_count_received += retval - header_size;
-                    std::memmove(data_ptr, data_ptr + header_size, retval - header_size);
-                }
-                if (total_count_received < total_length) {
-                    std::cerr << "Error: expected " << total_length << " bytes, got " << total_count_received << std::endl;
-                    return -EINVAL;
-                }
-                retval = total_count_received;
-            }
-        }
-        unlock();
-        return retval;
-    }
-
-
-    virtual ssize_t write(const char* data, unsigned int length) {
-        lock();
+    virtual ssize_t write_packet(const char* data, unsigned int length) override {
         struct canfd_frame frame = {};
         length = std::min(length, (unsigned int)CANFD_MAX_DLEN - 1);
         frame.can_id = 4 << 7 | devnum_;
@@ -253,48 +174,19 @@ class CANFile : public TextFile {
         return nbytes;
     }
 
-    virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
-        //int err = lock();
-        // if (err) {
-        //     return err;
-        // }
-        ssize_t nbytes = write(data_out, length_out);
-        if (nbytes < 0) {
-            return nbytes;
-        }
-        int retval = read(data_in, length_in);
-        //err = unlock();
-        // if (err) {
-        //     return err;
-        // }
-        return retval;
-    }
-
+ public:
     int fd_ = -1;
     uint32_t devnum_;
     int timeout_ms_ = MotorCAN::get_default_timeout_ms();
-    int fd_lock_ = -1;
     std::string ifname_;
-    std::string lock_file_;
+    LockFile lock_file_;
 };
 
 // The file of a lock between programs, see MotorCAN::set_lock_requests(). -1, and a
 // line on stderr, if there is no having it: the requests then go out as without it.
 static int open_lock_file(const std::string& name) {
     const std::string path = "/tmp/obot." + name + ".lock";
-    // Without O_CREAT first: in /tmp the kernel refuses that for the file of another
-    // user (fs.protected_regular), also when the file lets everyone in.
-    int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
-        fd = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
-        if (fd >= 0) {
-            // for every user, whatever the umask of the one that made it
-            (void)!::fchmod(fd, 0666);
-        } else {
-            // another user's program made it in between
-            fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-        }
-    }
+    int fd = LockFile::open_file(path);
     if (fd < 0) {
         std::cerr << "No lock for CAN requests, " << path << ": " << strerror(errno) << std::endl;
     }
@@ -452,14 +344,7 @@ MotorCAN::MotorCAN(std::string address, bool identify) {
     } else if (read_enum(dev_path_, devnum_, timeout_ms_, enum_response)) {
         parse_enum(enum_response);
     } else {
-        messages_version_ = operator[]("messages_version").get();
-        name_ = operator[]("name").get();
-        version_ = operator[]("version").get();
-        board_name_ = operator[]("board_name").get();
-        board_rev_ = operator[]("board_rev").get();
-        board_num_ = operator[]("board_num").get();
-        config_ = operator[]("config").get();
-        serial_number_ = operator[]("serial").get();
+        read_description();
     }
     // hex in base_path_ for convenience
 #if __has_include(<charconv>)

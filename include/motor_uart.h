@@ -5,6 +5,9 @@
 
 namespace obot {
 
+// any rate, not only the standard ones; throws
+void set_uart_baud_rate(int fd, const std::string& dev_path, uint32_t baud_rate);
+
 class Mailbox : public TextFile {
  public:
     virtual ssize_t read(char* data, unsigned int length) override;

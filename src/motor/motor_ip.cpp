@@ -92,22 +92,8 @@ void MotorIP::open() {
 
     freeaddrinfo(result);
 
-    create_communication_lock();
+    communication_lock_ = std::make_unique<LockFile>(addrstr_ + ":" + port_);
     //flush();
-}
-
-int MotorIP::create_communication_lock() {
-    // lock file to prevent multiple instances from using the same port
-    std::string lock_file = "/tmp/obot." + addrstr_ + ":" + port_ + ".lock";
-    fd_communication_lock_ = ::open(lock_file.c_str(), O_CREAT | O_RDWR, 0666);
-    if (fd_communication_lock_ < 0) {
-        throw RuntimeException("Error opening lock file " + lock_file + ": " + std::to_string(errno) + ": " + strerror(errno));
-    }
-    int err = ::lseek(fd_communication_lock_, 0, SEEK_SET);
-    if (err < 0) {
-        throw RuntimeException("Error lseek lock file " + lock_file + ": " + std::to_string(errno) + ": " + strerror(errno));
-    }
-    return err;
 }
 
 int UDPFile::lock_communication() {
@@ -115,17 +101,7 @@ int UDPFile::lock_communication() {
     if (communication_lock_count_ > 1) {
         return 0; // already locked
     }
-    int err = lockf(fd_communication_lock_, F_LOCK, 0);
-    if (err) {
-        std::cerr << "error locking " + std::to_string(errno) + ": " + strerror(errno);
-        pid_t pid;
-        int err2 = get_lock_pid(fd_communication_lock_, &pid);
-        if (err2 == 0) {
-            std::cerr << ", already locked by process: " << pid;
-        }
-        std::cerr << std::endl;
-    }
-    return err;
+    return communication_lock_->lock();
 }
 
 int UDPFile::unlock_communication() {
@@ -133,17 +109,7 @@ int UDPFile::unlock_communication() {
     if (communication_lock_count_ > 0) {
         return 0; // not ready to unlock yet
     }
-    int err = lockf(fd_communication_lock_, F_ULOCK, 0);
-    if (err) {
-        std::cerr << "error unlocking " + std::to_string(errno) + ": " + strerror(errno);
-        pid_t pid;
-        int err2 = get_lock_pid(fd_communication_lock_, &pid);
-        if (err2 == 0) {
-            std::cerr << ", locked by process: " << pid;
-        }
-        std::cerr << std::endl;
-    }
-    return err;
+    return communication_lock_->unlock();
 }
 
 void UDPFile::flush() {
@@ -167,8 +133,8 @@ int UDPFile::poll() {
     return poll_result;
 }
 
-ssize_t UDPFile::_read(char* data, unsigned int length, bool write_read) {
-    if (!write_read) {
+ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) {
+    if (read_asks_) {
         ObotPacket send_packet;
         send_packet.frame_id = recv_frame_id_;
         send_packet.length = 0;
@@ -187,7 +153,7 @@ ssize_t UDPFile::_read(char* data, unsigned int length, bool write_read) {
     }
     rx_data_request_cv_.notify_one();
     std::unique_lock<std::mutex> lk(rx_data_cv_m_);
-    bool status = rx_data_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms_), [this] { return rx_received_ != false; });
+    bool status = rx_data_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms_ + more_timeout_ms), [this] { return rx_received_ != false; });
 
     if (status == false) {
         errno = ETIMEDOUT;
@@ -203,69 +169,8 @@ ssize_t UDPFile::_read(char* data, unsigned int length, bool write_read) {
 
 ssize_t UDPFile::read(char* data, unsigned int length, bool write_read) {
     lock_communication();
-    ssize_t retval = _read(data, length, write_read);
-
-    if (api_mode_) {
-        if (retval >= sizeof(APIControlPacket) && data[0] == 0) {
-            // a control packet
-            APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(data);
-            if (packet->type == TIMEOUT_REQUEST) {
-                // timeout request
-                if (retval == sizeof(APIControlPacket)) {
-                    // timeout request
-                    // retriggers the read with the new timeout
-                    uint32_t old_timeout_ms = timeout_ms_;
-                    timeout_ms_ += packet->timeout_request.timeout_us / 1000;
-                    ssize_t retval = read(data, length, write_read);
-                    timeout_ms_ = old_timeout_ms;
-                    unlock_communication();
-                    return retval;
-                }
-            } else if (packet->type == LONG_PACKET) {
-                // long packet
-                uint16_t total_length = packet->long_packet.total_length;
-                uint16_t packet_number = packet->long_packet.packet_number;
-                const uint8_t header_size = sizeof(APIControlPacket);
-                uint16_t total_count_received = retval - header_size;
-                if (total_length > length) {
-                    // too long
-                    unlock_communication();
-                    return -EINVAL;
-                }
-                std::memmove(data, data + header_size, total_count_received);
-                while (total_length > total_count_received) {
-                    // assemble multiple packets
-                    char* data_ptr = data + total_count_received;
-                    char buf[length];
-                    retval = _read(buf, length, write_read);
-                    if (retval < 0) {
-                        unlock_communication();
-                        return retval;
-                    }
-                    APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(buf);
-                    if (packet->type != LONG_PACKET) {
-                        std::cerr << "Error: expected long packet, got " << packet->type << std::endl;
-                        unlock_communication();
-                        return -EINVAL;
-                    }
-                    if (packet->long_packet.packet_number != ++packet_number) {
-                        std::cerr << "Error: expected packet number " << packet_number << ", got " << packet->long_packet.packet_number << std::endl;
-                        unlock_communication();
-                        return -EINVAL;
-                    }
-                    total_count_received += retval - header_size;
-                    std::memmove(data_ptr, buf + header_size, retval - header_size);
-                    // ignoring packet_number
-                }
-                if (total_count_received != total_length) {
-                    std::cerr << "Error: expected " << total_length << " bytes, got " << total_count_received << std::endl;
-                    unlock_communication();
-                    return -EINVAL;
-                }
-                retval = total_count_received;
-            }
-        }
-    }
+    read_asks_ = !write_read;
+    ssize_t retval = read_response(data, length);
     unlock_communication();
     return retval;
 }
@@ -296,16 +201,7 @@ ssize_t UDPFile::write(const char* data, unsigned int length, bool write_read) {
 }
 
 ssize_t UDPFile::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
-    lock_communication();
-    int retval = write(data_out, length_out, true);
-    if (retval < 0) {
-        unlock_communication();
-        return retval;
-    }
-    retval = read(data_in, length_in, true);
-
-    unlock_communication();
-    return retval;
+    return exchange(data_out, length_out, data_in, length_in);
 }
 
 void UDPFile::rx_callback(const uint8_t* buf, uint16_t len) {
@@ -329,7 +225,6 @@ MotorIP::~MotorIP() {
     if (rx_thread_.joinable()) {
         rx_thread_.join();
     }
-    ::close(fd_communication_lock_);
     ::close(fd_);
 }
 
@@ -343,20 +238,12 @@ bool MotorIP::connect(bool identify) {
         devnum_ = port();
         return true;
     }
-    messages_version_ = operator[]("messages_version").get();
-    if (messages_version_ == "") {
+    if (!read_description(true, true)) {
         return false;
     }
-    name_ = operator[]("name").get();
     if (name_ == "") {
         name_ = ip() + ":" + std::to_string(port());
     }
-    version_ = operator[]("version").get();
-    board_name_ = operator[]("board_name").get();
-    board_rev_ = operator[]("board_rev").get();
-    board_num_ = operator[]("board_num").get();
-    config_ = operator[]("config").get();
-    serial_number_ = operator[]("serial").get();
     dev_path_ = hostname_;
     base_path_ = addrstr_;
     devnum_ = port();

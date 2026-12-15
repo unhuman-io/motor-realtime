@@ -65,14 +65,7 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
 
     rx_thread_ = std::thread([this] { this->rx_data(); });
 
-    version_ = operator[]("version").get();
-    messages_version_ = operator[]("messages_version").get();
-    name_ = operator[]("name").get();
-    board_name_ = operator[]("board_name").get();
-    board_rev_ = operator[]("board_rev").get();
-    board_num_ = operator[]("board_num").get();
-    config_ = operator[]("config").get();
-    serial_number_ = operator[]("serial").get();
+    read_description();
 }
 
 void MotorUARTObot::set_timeout_ms(int timeout_ms) {
@@ -82,34 +75,7 @@ void MotorUARTObot::set_timeout_ms(int timeout_ms) {
 }
 
 void MotorUARTObot::set_baud_rate(uint32_t baud_rate) {
-    int result;
-    struct termios2 tio2 = {};
-
-    result = ioctl(fd_, TCGETS2, &tio2);
-    if (result < 0) {
-        throw RuntimeException("Error tcgets2: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
-    }
-    tio2.c_cflag = CS8 | CREAD | CLOCAL | CBAUDEX;
-    tio2.c_lflag = 0;
-    tio2.c_iflag = 0;
-    tio2.c_oflag = 0;
-    tio2.c_cc[VMIN] = 0;
-    tio2.c_cc[VTIME] = 1;
-    tio2.c_ispeed = baud_rate;
-    tio2.c_ospeed = baud_rate;
-    result = ioctl(fd_, TCSETS2, &tio2);
-
-    if (result < 0) {
-        throw RuntimeException("Error tcsets2: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
-    }
-
-    result = ioctl(fd_, TCGETS2, &tio2);
-    if (result < 0) {
-        throw RuntimeException("Error tcgets2: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));
-    }
-    if (tio2.c_ispeed != baud_rate || tio2.c_ospeed != baud_rate) {
-        throw RuntimeException("Error setting baud rate " + std::to_string(baud_rate) + " on " + dev_path_);
-    }
+    set_uart_baud_rate(fd_, dev_path_, baud_rate);
 }
 
 ssize_t MotorUARTObot::read() {

@@ -25,3 +25,7 @@ add_test(NAME test_cstack COMMAND test_cstack)
 add_executable(test_motor_thread test_motor_thread.cpp)
 target_link_libraries(test_motor_thread motor_manager)
 add_test(NAME test_motor_thread COMMAND test_motor_thread)
+
+add_executable(test_text_file test_text_file.cpp)
+target_link_libraries(test_text_file motor_manager)
+add_test(NAME test_text_file COMMAND test_text_file)

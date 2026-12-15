@@ -207,32 +207,14 @@ class L2File : public TextFile {
         cmd_status_type_(cmd_status_type),
         status_type_(status_type),
         dst_mac_(dst_mac),
-        interface_(interface) {
-
-
+        interface_(interface),
         // lock file to prevent multiple instances at the same time
-        lock_file_ = "/tmp/obot." + get_primary_ifname(interface_) + "-" +
-                     mac2str(dst_mac) + ".lock";
-        fd_lock_ = ::open(lock_file_.c_str(), O_CREAT | O_RDWR, 0666);
-        if (fd_lock_ < 0) {
-            throw RuntimeErrnoException("Error opening lock file " + lock_file_);
-        }
-        // The lock descriptor is already open, and a throw from here on skips ~L2File, so
-        // anything that can throw has to hand it back itself.
+        lock_file_(get_primary_ifname(interface) + "-" + mac2str(dst_mac)) {
+        // a throw from here on skips ~L2File
         try {
-            if (int retval = ::fchmod(fd_lock_, 0666); retval < 0) {
-                if (errno != EPERM) {
-                    throw RuntimeErrnoException("Error setting permissions on lock file " + lock_file_);
-                } // else ignore no permissions
-            }
-            if (int retval = ::lseek(fd_lock_, 0, SEEK_SET); retval < 0) {
-                throw RuntimeErrnoException("Error lseek lock file " + lock_file_);
-            }
             open();
         } catch (...) {
             close();
-            ::close(fd_lock_);
-            fd_lock_ = -1;
             throw;
         }
     }
@@ -282,16 +264,10 @@ class L2File : public TextFile {
         }
     }
 
-    // Close both descriptors on destruction. Without this, every constructed L2File leaks
-    // its raw socket and its lock file descriptor. Harmless in a one-shot CLI that exits
-    // immediately, but a long-lived process that probes many addresses exhausts its
-    // descriptor table.
+    // Without this, every constructed L2File leaks its socket: a long-lived process that
+    // probes many addresses exhausts its descriptor table.
     ~L2File() override {
         close();
-        if (fd_lock_ >= 0) {
-            ::close(fd_lock_);
-            fd_lock_ = -1;
-        }
     }
 
     void flush() {
@@ -408,37 +384,17 @@ class L2File : public TextFile {
     // use a lock file to provide exclusive access to the device during a
     // write followed by read interface to the text api
     int lock() {
-        int err = lockf(fd_lock_, F_LOCK, 1);
-        if (err) {
-            std::cerr << "error locking " + lock_file_;
-            pid_t pid;
-            int err2 = get_lock_pid(fd_lock_, &pid);
-            if (err2 == 0) {
-                std::cerr << ", already locked by process: " << pid;
-            }
-            std::cerr << std::endl;
-        }
+        int err = lock_file_.lock();
         // remove all extra packets from other processes
         flush();
         return err;
     }
 
     int unlock() {
-        // close();
-        int err = lockf(fd_lock_, F_ULOCK, 0);
-        if (err) {
-            std::cerr << "error unlocking " + lock_file_;
-            pid_t pid;
-            int err2 = get_lock_pid(fd_lock_, &pid);
-            if (err2 == 0) {
-                std::cerr << ", locked by process: " << pid;
-            }
-            std::cerr << std::endl;
-        }
-        return err;
+        return lock_file_.unlock();
     }
 
-    ssize_t _read(char* data, unsigned int length, bool request = false, bool flush = true) {
+    ssize_t _read(char* data, unsigned int length, bool request = false, bool flush = true, unsigned int more_timeout_ms = 0) {
         if (request) {
             lock();
             TopicId topic_id{
@@ -483,7 +439,7 @@ class L2File : public TextFile {
 
         // if nothing from the no timeout flush/read, then do a timeout read
         if (nbytes < 0) {
-            if (int poll_result = poll(&poll_fd, 1, timeout_ms_); poll_result < 0) {
+            if (int poll_result = poll(&poll_fd, 1, timeout_ms_ + more_timeout_ms); poll_result < 0) {
                 throw RuntimeErrnoException("poll error in read " + name());
             } else if (poll_result == 0) {
                 throw RuntimeException("poll timeout in read " + name());
@@ -511,71 +467,50 @@ class L2File : public TextFile {
         return length;
     }
 
+    // unlocks what write() locked
     virtual ssize_t read(char* data, unsigned int length) {
-        ssize_t retval = _read(data, length);
-
-        if (retval >= sizeof(APIControlPacket) && data[0] == 0) {
-            // a control packet
-            APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(data);
-            if (packet->type == TIMEOUT_REQUEST) {
-                // timeout request
-                if (retval == sizeof(APIControlPacket)) {
-                    // timeout request
-                    // retriggers the read with the new timeout
-                    uint32_t old_timeout_ms = timeout_ms_;
-                    timeout_ms_ += packet->timeout_request.timeout_us / 1000;
-                    ssize_t retval = read(data, length);
-                    timeout_ms_ = old_timeout_ms;
-                    return retval;
-                }
-            } else if (packet->type == LONG_PACKET) {
-                // long packet
-                uint16_t total_length = packet->long_packet.total_length;
-                uint16_t packet_number = packet->long_packet.packet_number;
-                const uint8_t header_size = sizeof(APIControlPacket);
-                uint16_t total_count_received = retval - header_size;
-                if (total_length > length) {
-                    // too long
-                    return -EINVAL;
-                }
-                std::memmove(data, data + header_size, total_count_received);
-                while (total_length > total_count_received) {
-                    // assemble multiple packets
-                    char* data_ptr = data + total_count_received;
-                    retval = _read(data_ptr, length, false, false);
-                    if (retval < 0) {
-                        return retval;
-                    }
-                    APIControlPacket* packet = reinterpret_cast<APIControlPacket*>(data_ptr);
-                    if (packet->type != LONG_PACKET) {
-                        std::cerr << "Error: expected long packet, got " << packet->type << std::endl;
-                        return -EINVAL;
-                    }
-                    if (packet->long_packet.packet_number != ++packet_number) {
-                        std::cerr << "Error: expected packet number " << packet_number << ", got " << packet->long_packet.packet_number << std::endl;
-                        return -EINVAL;
-                    }
-                    //std::cout << packet->long_packet.packet_number << retval << std::endl;
-                    total_count_received += retval - header_size;
-                    std::memmove(data_ptr, data_ptr + header_size, retval - header_size);
-                }
-                if (total_count_received < total_length) {
-                    std::cerr << "Error: expected " << total_length << " bytes, got " << total_count_received << std::endl;
-                    return -EINVAL;
-                }
-                retval = total_count_received;
-            }
-        } else if (retval > 0) {
-            // a string
-            retval = strnlen(data, length);
+        ssize_t retval;
+        try {
+            retval = read_response(data, length);
+        } catch (...) {
+            unlock();
+            throw;
         }
         unlock();
         return retval;
     }
 
-
     virtual ssize_t write(const char* data, unsigned int length, bool writeread = false) {
         lock();
+        try {
+            return send_packet(data, length, writeread);
+        } catch (...) {
+            unlock();
+            throw;
+        }
+    }
+
+    virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+        return exchange(data_out, length_out, data_in, length_in);
+    }
+
+ protected:
+    virtual void lock_exchange() override { lock(); }
+    virtual void unlock_exchange() override { unlock(); }
+    virtual ssize_t write_packet(const char* data, unsigned int length) override { return send_packet(data, length, true); }
+
+    // the first packet of an answer is the last frame that has come, see _read()
+    virtual ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool continued) override {
+        ssize_t retval = _read(data, length, false, !continued, more_timeout_ms);
+        const bool control_packet = retval >= static_cast<ssize_t>(sizeof(APIControlPacket)) && data[0] == 0;
+        if (!continued && !control_packet && retval > 0) {
+            // a string
+            retval = strnlen(data, retval);
+        }
+        return retval;
+    }
+
+    ssize_t send_packet(const char* data, unsigned int length, bool writeread) {
         L2MessageType cmd_type = writeread ? cmd_status_type_ : cmd_type_;
         TopicId topic_id{
             .node_id = node_id_,
@@ -600,23 +535,7 @@ class L2File : public TextFile {
         return length_out;
     }
 
-    virtual ssize_t writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
-        //int err = lock();
-        // if (err) {
-        //     return err;
-        // }
-        ssize_t nbytes = write(data_out, length_out, true);
-        if (nbytes < 0) {
-            return nbytes;
-        }
-        int retval = read(data_in, length_in);
-        //err = unlock();
-        // if (err) {
-        //     return err;
-        // }
-        return retval;
-    }
-
+ public:
     std::string name() const {
         return interface_ + "-" + mac2str(dst_mac_);
     }
@@ -626,11 +545,10 @@ class L2File : public TextFile {
     std::string interface_;
     mac_t dst_mac_;
     int timeout_ms_ = 10;
-    int fd_lock_ = -1;
     L2Frame l2_frame_out_;
     uint8_t node_id_;
 
-    std::string lock_file_;
+    LockFile lock_file_;
 };
 
 MotorEthL2::MotorEthL2(std::string address, bool identify) {
@@ -672,14 +590,7 @@ MotorEthL2::MotorEthL2(std::string address, bool identify) {
     motor_txt_ = std::move(std::unique_ptr<L2File>(new L2File(interface, dst_mac, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_CMD, L2MessageType::OBOT_ASCII_RESPONSE)));
 
     if (identify) {
-        messages_version_ = operator[]("messages_version").get();
-        name_ = operator[]("name").get();
-        version_ = operator[]("version").get();
-        board_name_ = operator[]("board_name").get();
-        board_rev_ = operator[]("board_rev").get();
-        board_num_ = operator[]("board_num").get();
-        config_ = operator[]("config").get();
-        serial_number_ = operator[]("serial").get();
+        read_description();
     } else {
         identified_ = false;
         name_ = mac;
