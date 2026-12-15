@@ -158,14 +158,17 @@ class CANFile : public TextFile {
         return length_recv;
     }
 
+    // text is sent with a 0 after it
+    virtual unsigned int max_request_size() const override { return CANFD_MAX_DLEN - 1; }
+
     virtual ssize_t write_packet(const char* data, unsigned int length) override {
         struct canfd_frame frame = {};
-        length = std::min(length, (unsigned int)CANFD_MAX_DLEN - 1);
+        const bool control_packet = length > 0 && data[0] == 0;
+        length = std::min(length, (unsigned int)CANFD_MAX_DLEN - (control_packet ? 0 : 1));
         frame.can_id = 4 << 7 | devnum_;
-        frame.len = length + 1;
+        frame.len = length + (control_packet ? 0 : 1);
         frame.flags = CANFD_BRS;
         std::memcpy(frame.data, data, length);
-        frame.data[length] = 0;
 
         int nbytes = ::write(fd_, &frame, sizeof(struct canfd_frame));
         if (nbytes < 0) {

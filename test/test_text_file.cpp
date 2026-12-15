@@ -20,13 +20,33 @@ class ListFile : public TextFile {
     std::vector<std::string> packets; // what the motor sends
     std::vector<unsigned int> more_timeouts; // of each read
     std::string written;
+    // as a motor that takes long requests: the parts of one, and its packets answered
+    bool long_requests = false;
+    std::string request;
+    int packets_written = 0;
     int locks = 0, unlocks = 0;
     bool none_is_0 = false; // as usb, which does not throw
 
  protected:
     ssize_t write_packet(const char* data, unsigned int length) override {
         written.assign(data, length);
+        packets_written++;
+        if (long_requests) {
+            APIControlPacket header;
+            std::memcpy(&header, data, sizeof(header));
+            request.append(data + sizeof(header), length - sizeof(header));
+            const bool last = request.size() == header.long_packet.total_length;
+            // the header comes back as the firmware sends what starts with a 0: in a long packet
+            packets.push_back(last ? "answer" : long_packet_of(std::string(data, sizeof(header))));
+        }
         return length;
+    }
+    static std::string long_packet_of(const std::string& part) {
+        APIControlPacket header = {};
+        header.type = LONG_PACKET;
+        header.long_packet.total_length = part.size();
+        header.long_packet.packet_number = 1;
+        return std::string(reinterpret_cast<char*>(&header), sizeof(header)) + part;
     }
     ssize_t read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) override {
         more_timeouts.push_back(more_timeout_ms);
@@ -120,6 +140,20 @@ int main() {
             thrown = true;
         }
         assert(thrown && file.locks == 1 && file.unlocks == 1);
+    }
+    {
+        // a request of more than a packet goes in three, the first two answered with their headers
+        ListFile file;
+        file.long_requests = true;
+        const std::string request = std::string(100, 'r') + std::string(50, 's');
+        std::vector<char> data(64);
+        assert(file.writeread(request.data(), request.size(), data.data(), data.size()) == 6);
+        assert(std::string(data.data(), 6) == "answer" && file.request == request && file.packets_written == 3);
+        assert(file.locks == 1 && file.unlocks == 1);
+        // a motor that answers its first packet with text does not take it: that is the answer
+        ListFile refused;
+        refused.packets = {"error"};
+        assert(refused.writeread(request.data(), request.size(), data.data(), data.size()) == 5 && refused.packets_written == 1);
     }
     {
         // without control packets: what was sent
