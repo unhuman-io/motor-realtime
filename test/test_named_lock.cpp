@@ -91,5 +91,14 @@ int main() {
     end(other);
     assert(!kept.locked_by_other() && kept.try_lock());
     assert(!kept.locked_by_other());
+    kept.unlock();
+
+    // also when the semaphore was removed and it is another program that made it again
+    assert(semctl(semget(NamedLock::key("test.named_lock.kept"), 1, 0), 0, IPC_RMID) == 0);
+    assert(!kept.locked_by_other());
+    other = holder("test.named_lock.kept", true);
+    assert(kept.locked_by_other(&pid) && pid == other);
+    end(other);
+    assert(!kept.locked_by_other());
     return 0;
 }

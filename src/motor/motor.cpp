@@ -255,14 +255,16 @@ NamedLock::NamedLock(const std::string& name) :
 bool NamedLock::take(const struct timespec* limit) {
     const short no_wait = limit == nullptr ? IPC_NOWAIT : 0;
     struct sembuf take[2] = {{0, 0, no_wait}, {0, 1, static_cast<short>(SEM_UNDO | no_wait)}};
-    if (id_ >= 0 && ::semtimedop(id_, take, 2, limit) == 0) {
+    int id = id_;
+    if (id >= 0 && ::semtimedop(id, take, 2, limit) == 0) {
         return true;
     }
-    if (id_ >= 0 && (errno == EINVAL || errno == EIDRM)) {
+    if (id >= 0 && (errno == EINVAL || errno == EIDRM)) {
         // The semaphore is gone: systemd removes those of a user whose last session
         // ends (RemoveIPC in logind.conf), also when a program of that user still runs.
-        id_ = ::semget(key(name_), 1, IPC_CREAT | 0666);
-        return id_ >= 0 && ::semtimedop(id_, take, 2, limit) == 0;
+        id = ::semget(key(name_), 1, IPC_CREAT | 0666);
+        id_ = id;
+        return id >= 0 && ::semtimedop(id, take, 2, limit) == 0;
     }
     return false;
 }
@@ -270,8 +272,9 @@ bool NamedLock::take(const struct timespec* limit) {
 bool NamedLock::lock(std::chrono::milliseconds wait) {
     if (!waits_) {
         // gave up on it: only if it is free now
-        waits_ = take(nullptr);
-        return waits_;
+        const bool taken = take(nullptr);
+        waits_ = taken;
+        return taken;
     }
     const auto wait_end = std::chrono::steady_clock::now() + wait;
     int error;
@@ -304,11 +307,21 @@ bool NamedLock::try_lock() {
 }
 
 bool NamedLock::locked_by_other(pid_t* pid) const {
-    if (id_ < 0 || ::semctl(id_, 0, GETVAL) <= 0) {
+    int id = id_;
+    int value = id < 0 ? -1 : ::semctl(id, 0, GETVAL);
+    if (id >= 0 && value < 0 && (errno == EINVAL || errno == EIDRM)) {
+        // gone, see take(): the one that another program has made since is the lock now
+        id = ::semget(key(name_), 1, 0);
+        if (id >= 0) {
+            id_ = id;
+            value = ::semctl(id, 0, GETVAL);
+        }
+    }
+    if (value <= 0) {
         return false;
     }
     // of the last operation, which took it
-    const pid_t holder = ::semctl(id_, 0, GETPID);
+    const pid_t holder = ::semctl(id, 0, GETPID);
     if (pid != nullptr) {
         *pid = holder;
     }

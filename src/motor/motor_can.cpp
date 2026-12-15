@@ -438,6 +438,7 @@ ssize_t MotorCAN::write() {
             std::cerr << "motor " << name() << " locked by process: " << pid << ", not writeable" << std::endl;
         }
         no_write_ = true;
+        errno = EBUSY;
         return -1;
     }
     no_write_ = false;

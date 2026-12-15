@@ -20,6 +20,7 @@
 #include "motor_messages.h"
 #include <time.h>
 #include "motor_util_fun.h"
+#include <atomic>
 #include <vector>
 #include <map>
 #include <algorithm>
@@ -71,8 +72,9 @@ class NamedLock {
  private:
     bool take(const struct timespec* limit);
     std::string name_;
-    int id_ = -1;
-    bool waits_ = true;
+    // atomic: one NamedLock is also the lock between the threads of a program
+    mutable std::atomic<int> id_{-1};
+    std::atomic<bool> waits_{true};
 };
 
 // The text api of a motor. A transport gives the packet and lock functions below, and
