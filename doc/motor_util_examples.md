@@ -235,6 +235,9 @@ wl: 200.000000
 $ motor_util --set-api kp=2
 wl: kp set 2
 ```
+A request of more than a packet (64 bytes) is sent in several, up to the 
+1000 bytes that the firmware takes. Firmware from before this has no answer to it, and 
+`motor_util` says so.
 Api can also be read using `read --text`. This allows for reading one or more values. 
 Also the `log` is a special api variable that stores multiple log messages and is the 
 default variable when using `read --text`. Reading the log will continue to follow

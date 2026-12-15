@@ -57,13 +57,19 @@ class TextFile {
     // The motor's answer, its control packets followed (APIControlPacket). -EINVAL if it
     // does not fit in length or a packet is missing.
     ssize_t read_response(char* data, unsigned int length, unsigned int more_timeout_ms = 0);
-    // A request and its answer, under the lock.
+    // A request and its answer, under the lock. A request of more than
+    // max_packet_size() goes in packets, see long_exchange().
     ssize_t exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
+    // what write_packet() sends and the firmware takes as one packet
+    virtual unsigned int max_packet_size() const { return MAX_CAN_DATA_SIZE; }
     // false: read_response() is one read_packet()
     bool control_packets_ = true;
     // lockf of a device file that is its own lock (usb). They throw.
     static void lock_fd(int fd);
     static void unlock_fd(int fd);
+
+ private:
+    ssize_t long_exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
 };
 
 class SimulatedTextFile : public TextFile {
@@ -209,8 +215,9 @@ class TextAPIItem {
 
     std::string set(std::string s) {
         std::string s2 = name_ + "=" + s;
-        char c[65];
-        auto nbytes = motor_txt_->writeread(s2.c_str(), s2.size(), c, 64);
+        // the answer has the value in it, so it is as long as the request
+        char c[MAX_API_LONG_DATA_SIZE + 1];
+        auto nbytes = motor_txt_->writeread(s2.c_str(), s2.size(), c, MAX_API_LONG_DATA_SIZE);
         if (nbytes < 0) {
             if (!no_throw_) {
                 throw RuntimeException("text api set error " + std::to_string(errno) + ": " + strerror(errno));

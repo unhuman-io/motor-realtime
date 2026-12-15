@@ -160,12 +160,16 @@ class CANFile : public TextFile {
 
     virtual ssize_t write_packet(const char* data, unsigned int length) override {
         struct canfd_frame frame = {};
-        length = std::min(length, (unsigned int)CANFD_MAX_DLEN - 1);
+        // Text is sent with a 0 after it, which the node ends the request at. Not a
+        // control packet, where it would count as a byte, and not text that fills the
+        // frame: the node's buffer has the 0 after that.
+        const bool control_packet = length > 0 && data[0] == 0;
+        length = std::min(length, (unsigned int)CANFD_MAX_DLEN);
+        const bool end_with_0 = !control_packet && length < CANFD_MAX_DLEN;
         frame.can_id = 4 << 7 | devnum_;
-        frame.len = length + 1;
+        frame.len = length + (end_with_0 ? 1 : 0);
         frame.flags = CANFD_BRS;
         std::memcpy(frame.data, data, length);
-        frame.data[length] = 0;
 
         int nbytes = ::write(fd_, &frame, sizeof(struct canfd_frame));
         if (nbytes < 0) {

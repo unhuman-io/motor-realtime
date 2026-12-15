@@ -249,9 +249,13 @@ ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* 
     lock_exchange();
     ssize_t retval;
     try {
-        retval = write_packet(data_out, length_out);
-        if (retval >= 0) {
-            retval = read_response(data_in, length_in);
+        if (length_out > max_packet_size()) {
+            retval = long_exchange(data_out, length_out, data_in, length_in);
+        } else {
+            retval = write_packet(data_out, length_out);
+            if (retval >= 0) {
+                retval = read_response(data_in, length_in);
+            }
         }
     } catch (...) {
         // or other programs wait for the lock until this one ends
@@ -267,6 +271,64 @@ ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* 
         errno = read_errno;
     }
     return retval;
+}
+
+// A request in packets, each with a LONG_PACKET header as those of a long answer. The
+// motor answers every packet: the last with the answer to the request, the others with
+// the packet's header, or with text if it does not take the request.
+ssize_t TextFile::long_exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {
+    const unsigned int header_size = sizeof(APIControlPacket);
+    char packet_out[MAX_API_DATA_SIZE];
+    const unsigned int packet_size = std::min<unsigned int>(max_packet_size(), sizeof(packet_out));
+    if (length_out > UINT16_MAX || packet_size <= header_size) {
+        errno = EMSGSIZE;
+        return -EMSGSIZE;
+    }
+    APIControlPacket header = {};
+    header.type = LONG_PACKET;
+    header.long_packet.total_length = length_out;
+    auto no_answer = [&] {
+        std::cerr << "no answer to packet " << header.long_packet.packet_number << " of a request of " << length_out
+                  << " bytes: firmware that takes only short ones?" << std::endl;
+    };
+    unsigned int sent = 0;
+    while (true) {
+        header.long_packet.packet_number++;
+        const unsigned int count = std::min(packet_size - header_size, length_out - sent);
+        std::memcpy(packet_out, &header, header_size);
+        std::memcpy(packet_out + header_size, data_out + sent, count);
+        ssize_t retval = write_packet(packet_out, header_size + count);
+        if (retval < 0) {
+            return retval;
+        }
+        sent += count;
+        if (sent == length_out) {
+            return read_response(data_in, length_in);
+        }
+        // the answer to a packet that is not the last, whatever the caller's length
+        char answer[MAX_API_DATA_SIZE];
+        try {
+            retval = read_response(answer, sizeof(answer));
+        } catch (...) {
+            no_answer();
+            throw;
+        }
+        if (retval == header_size && std::memcmp(answer, &header, header_size) == 0) {
+            continue;
+        }
+        if (retval <= 0) {
+            no_answer();
+            if (retval == 0) {
+                errno = ETIMEDOUT;
+                retval = -ETIMEDOUT;
+            }
+            return retval;
+        }
+        // not the header: the motor's word on why not
+        retval = std::min<ssize_t>(retval, length_in);
+        std::memcpy(data_in, answer, retval);
+        return retval;
+    }
 }
 
 ssize_t TextFile::read_response(char* data, unsigned int length, unsigned int more_timeout_ms) {
