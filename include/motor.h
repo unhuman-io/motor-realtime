@@ -58,12 +58,10 @@ class TextFile {
     // does not fit in length or a packet is missing.
     ssize_t read_response(char* data, unsigned int length, unsigned int more_timeout_ms = 0);
     // A request and its answer, under the lock. A request of more than
-    // max_request_size() goes in packets, see long_exchange().
+    // max_packet_size() goes in packets, see long_exchange().
     ssize_t exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
     // what write_packet() sends and the firmware takes as one packet
     virtual unsigned int max_packet_size() const { return MAX_CAN_DATA_SIZE; }
-    // the longest request that is one packet
-    virtual unsigned int max_request_size() const { return max_packet_size(); }
     // false: read_response() is one read_packet()
     bool control_packets_ = true;
     // lockf of a device file that is its own lock (usb). They throw.

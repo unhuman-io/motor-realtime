@@ -249,7 +249,7 @@ ssize_t TextFile::exchange(const char* data_out, unsigned int length_out, char* 
     lock_exchange();
     ssize_t retval;
     try {
-        if (length_out > max_request_size()) {
+        if (length_out > max_packet_size()) {
             retval = long_exchange(data_out, length_out, data_in, length_in);
         } else {
             retval = write_packet(data_out, length_out);
