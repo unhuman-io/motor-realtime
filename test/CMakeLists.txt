@@ -32,3 +32,8 @@ add_test(NAME test_motor_thread COMMAND test_motor_thread)
 add_executable(test_text_file test_text_file.cpp)
 target_link_libraries(test_text_file motor_manager)
 add_test(NAME test_text_file COMMAND test_text_file)
+
+if(TARGET motor_util)
+    add_test(NAME motor_util_error_exit_code COMMAND motor_util --can nosuchif0:1)
+    set_tests_properties(motor_util_error_exit_code PROPERTIES WILL_FAIL TRUE)
+endif()
