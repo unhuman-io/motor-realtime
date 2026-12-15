@@ -58,6 +58,8 @@ inline uint16_t crc16(const uint8_t* buf, uint32_t len) {  // NOLINT
 
 void MotorIP::open() {
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+    const int on = 1;
+    setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on));
     //std::cout << "socket fd " << fd_ << std::endl;
     addrinfo hints = {};
     hints.ai_family = AF_INET;      // IPv4
@@ -118,8 +120,8 @@ int UDPFile::poll() {
     return poll_result;
 }
 
-ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool /* continued */) {
-    if (read_asks_) {
+ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_timeout_ms, bool continued) {
+    if (read_asks_ && !continued) {
         ObotPacket send_packet;
         send_packet.frame_id = recv_frame_id_;
         send_packet.length = 0;
@@ -150,17 +152,32 @@ ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_
     return len;
 }
 
+static int64_t realtime_ns() {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
 void UDPFile::discard_answers() {
     std::unique_lock<std::mutex> lk(rx_data_cv_m_);
+    const auto discard = [&] {
+        rx_received_ = false;
+        lk.unlock();
+        rx_data_cv_.notify_all();
+        lk.lock();
+    };
     if (waits_for_late_answer_ && timed_out_) {
-        // it may still be on its way, and would be taken for the answer to the next request
-        rx_data_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms_), [this] { return rx_received_; });
+        // It may still be on its way, and would be taken for the answer to the next
+        // request. All of it: the packets of a long answer follow each other closely.
+        auto wait = std::chrono::milliseconds(timeout_ms_);
+        while (rx_data_cv_.wait_for(lk, wait, [this] { return rx_received_; })) {
+            discard();
+            wait = std::chrono::milliseconds(timeout_ms_ / 5);
+        }
     }
     timed_out_ = false;
-    rx_received_ = false;
-    requests_++;
-    lk.unlock();
-    rx_data_cv_.notify_all();
+    request_ns_ = realtime_ns();
+    discard();
 }
 
 ssize_t UDPFile::read(char* data, unsigned int length, bool write_read) {
@@ -212,12 +229,13 @@ ssize_t UDPFile::writeread(const char* data_out, unsigned int length_out, char* 
 }
 
 void UDPFile::rx_callback(const uint8_t* buf, uint16_t len) {
+    // when the kernel got it, which the thread that reads the socket may do much later
+    const int64_t received_ns = received_ns_ != nullptr ? *received_ns_ : realtime_ns();
     std::unique_lock<std::mutex> lk(rx_data_cv_m_);
     // the packet before is read first, as the packets of a long answer come faster than they are read
-    unsigned requests = requests_;
-    rx_data_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms_), [&] { return !rx_received_ || requests != requests_; });
-    if (requests != requests_) {
-        return; // it came before a request, so it is no answer to it
+    rx_data_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms_), [&] { return !rx_received_ || received_ns < request_ns_; });
+    if (received_ns < request_ns_) {
+        return; // it came before the request, so it is no answer to it
     }
     rx_len_ = std::min((size_t)len, sizeof(rx_buf_));
     std::memcpy(rx_buf_, buf, rx_len_);
@@ -287,7 +305,23 @@ void MotorIP::rx_data() {
             tmp.events = POLLIN;
             int poll_result = ::poll(&tmp, 1, 5 /* ms */);
             if (poll_result > 0) {
-                int result = recv(fd_, rx_lin_buffer_, RX_BUFFER_SIZE, 0);
+                // with the time that the kernel got the packet at, see UDPFile::rx_callback()
+                char control[CMSG_SPACE(sizeof(struct timespec))];
+                iovec iov = {rx_lin_buffer_, RX_BUFFER_SIZE};
+                msghdr msg = {};
+                msg.msg_iov = &iov;
+                msg.msg_iovlen = 1;
+                msg.msg_control = control;
+                msg.msg_controllen = sizeof(control);
+                int result = recvmsg(fd_, &msg, 0);
+                struct timespec received;
+                clock_gettime(CLOCK_REALTIME, &received);
+                for (cmsghdr* c = CMSG_FIRSTHDR(&msg); result >= 0 && c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+                    if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
+                        std::memcpy(&received, CMSG_DATA(c), sizeof(received));
+                    }
+                }
+                rx_received_ns_ = received.tv_sec * 1000000000LL + received.tv_nsec;
                 // std::cout << "read result " << result << ", read idx " << current_read_idx_ << std::endl;
                 if (result < 0) {
                     throw RuntimeException("Error rx_data: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));

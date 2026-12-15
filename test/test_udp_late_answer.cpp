@@ -42,7 +42,10 @@ static void fake_motor(int fd) {
         if (request == "late") {
             std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms * 3 / 2));
         }
-        if (request == "long") {
+        if (request == "late long") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms * 3 / 2));
+        }
+        if (request == "long" || request == "late long") {
             // 40 packets at once, which come faster than they are read
             for (int i = 0; i < 40; i++) {
                 APIControlPacket header = {};
@@ -91,10 +94,15 @@ int main() {
         assert(ask(motor, "never") == "none");
         assert(ask(motor, "d") == "re:d");
 
-        // an answer that nothing waits for does not end the reading of the socket
+        // an answer too many is not the answer to the next request, also when it is
+        // still in the socket when that is sent
+        for (int i = 0; i < 20; i++) {
+            assert(ask(motor, "twice") == "re:twice");
+            assert(ask(motor, "e") == "re:e");
+        }
+        // and one that nothing waits for does not end the reading of the socket
         assert(ask(motor, "twice") == "re:twice");
         std::this_thread::sleep_for(std::chrono::milliseconds(2 * timeout_ms));
-        assert(ask(motor, "e") == "re:e");
         assert(ask(motor, "f") == "re:f");
 
         std::string expected;
@@ -103,6 +111,12 @@ int main() {
         }
         assert(ask(motor, "long") == expected);
         assert(ask(motor, "g") == "re:g");
+
+        // none of the packets of a late long answer is the answer to a next request
+        assert(ask(motor, "late long") == "none");
+        assert(ask(motor, "h") == "re:h");
+        assert(ask(motor, "i") == "re:i");
+        assert(ask(motor, "long") == expected);
     }
     done = true;
     motor_thread.join();

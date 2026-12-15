@@ -60,6 +60,8 @@ class UDPFile : public TextFile {
     }
     void rx_callback(const uint8_t*, uint16_t);
     sockaddr_in addr_ = {};
+    // when the kernel got the packet that rx_callback() is called with
+    const int64_t* received_ns_ = nullptr;
 
  protected:
     virtual ssize_t write_packet(const char* data, unsigned int length) override {
@@ -75,12 +77,12 @@ class UDPFile : public TextFile {
     // What has come before a request is no answer to it.
     void discard_answers();
     std::condition_variable rx_data_cv_;
-    std::mutex rx_data_cv_m_; // protects the members down to requests_
+    std::mutex rx_data_cv_m_; // protects the members down to request_ns_
     uint8_t rx_buf_[1024];
     size_t rx_len_ = 0;
     bool rx_received_ = false;
     bool timed_out_ = false;
-    unsigned requests_ = 0;
+    int64_t request_ns_ = 0; // when the last request was sent, CLOCK_REALTIME
     // after a timeout, the next request waits for the late answer before it is sent
     bool waits_for_late_answer_ = false;
     // read_packet() first asks the motor for the packet
@@ -120,9 +122,11 @@ class MotorIP : public Motor {
         motor_txt->fd_ = fd_;
         motor_txt->set_lock(communication_lock_.get());
         motor_txt->addr_ = addr_;
+        motor_txt->received_ns_ = &rx_received_ns_;
         motor_txt->set_api_mode();
         realtime_communication_.fd_ = fd_;
         realtime_communication_.addr_ = addr_;
+        realtime_communication_.received_ns_ = &rx_received_ns_;
         realtime_communication_.set_lock(communication_lock_.get());
         rx_thread_ = std::thread([this] { this->rx_data(); });
         connected_ = connect(identify);
@@ -158,6 +162,7 @@ class MotorIP : public Motor {
     uint8_t rx_lin_buffer_[RX_BUFFER_SIZE];
     figure::ProtocolParser parser_{rx_buffer_, RX_BUFFER_SIZE};
     std::atomic<uint32_t> current_read_idx_{0};
+    int64_t rx_received_ns_ = 0; // of the thread that reads the socket
     std::thread rx_thread_;
     std::atomic<bool> terminate_{false};
     bool connected_ = false;
