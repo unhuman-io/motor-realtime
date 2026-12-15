@@ -54,7 +54,8 @@ jobs:
     - name: make2
       run: make VERBOSE=1 -j`nproc`
     - name: test
-      run: make test
+      # not the tests of timing: on the runner of the test job, see there
+      run: ctest --output-on-failure -LE timing
     - name: make install
       run: make install
     - name: archive
@@ -73,7 +74,10 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: test-${{ matrix.distro }}
-        path: artifacts_${{ matrix.distro }}.tgz
+        # and the test of timing, which that job runs
+        path: |
+          artifacts_${{ matrix.distro }}.tgz
+          test/test_realtime_thread
     - name: make python_pub_sub example
       run: |
         cd example/python/pub_sub
@@ -391,6 +395,12 @@ jobs:
       with:
         # only the build that is tested, see where it is uploaded
         name: test-${{ matrix.distro }}
+    - name: timing
+      # Here and not in the build jobs: their runners are virtual machines that are
+      # paused for a millisecond now and then, which this test takes for a late thread.
+      run: |
+        chmod +x test/test_realtime_thread
+        ./test/test_realtime_thread
     - name: test
       run: |
         ls
