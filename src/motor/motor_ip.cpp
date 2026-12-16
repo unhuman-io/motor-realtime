@@ -92,25 +92,9 @@ void MotorIP::open() {
 
     freeaddrinfo(result);
 
-    communication_lock_ = std::make_unique<LockFile>(addrstr_ + ":" + port_);
+    communication_lock_ = std::make_unique<NamedLock>(addrstr_ + ":" + port_);
     set_exclusive_lock(addrstr_ + ":" + port_);
     //flush();
-}
-
-int UDPFile::lock_communication() {
-    communication_lock_count_++;
-    if (communication_lock_count_ > 1) {
-        return 0; // already locked
-    }
-    return communication_lock_->lock();
-}
-
-int UDPFile::unlock_communication() {
-    communication_lock_count_--;
-    if (communication_lock_count_ > 0) {
-        return 0; // not ready to unlock yet
-    }
-    return communication_lock_->unlock();
 }
 
 void UDPFile::flush() {
@@ -169,14 +153,21 @@ ssize_t UDPFile::read_packet(char* data, unsigned int length, unsigned int more_
 }
 
 ssize_t UDPFile::read(char* data, unsigned int length, bool write_read) {
-    lock_communication();
+    lock_exchange();
     read_asks_ = !write_read;
     ssize_t retval = read_response(data, length);
-    unlock_communication();
+    unlock_exchange();
     return retval;
 }
 
 ssize_t UDPFile::write(const char* data, unsigned int length, bool write_read) {
+    lock_exchange();
+    ssize_t retval = send_packet(data, length, write_read);
+    unlock_exchange();
+    return retval;
+}
+
+ssize_t UDPFile::send_packet(const char* data, unsigned int length, bool write_read) {
     ObotPacket packet;
     // Pack data into packet
     // todo: use generate_packet()
@@ -195,10 +186,7 @@ ssize_t UDPFile::write(const char* data, unsigned int length, bool write_read) {
     packet.data[length + 1] = crc & 0xFF;
 
     std::memcpy(packet.data, data, length);
-    lock_communication();
-    int send_result = sendto(fd_, &packet, 6 + length, 0, (sockaddr*)&addr_, sizeof(addr_));
-    unlock_communication();
-    return send_result;
+    return sendto(fd_, &packet, 6 + length, 0, (sockaddr*)&addr_, sizeof(addr_));
 }
 
 ssize_t UDPFile::writeread(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in) {

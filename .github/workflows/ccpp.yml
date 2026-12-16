@@ -429,4 +429,31 @@ jobs:
 
         cd share/motor-realtime
         PYTHONPATH=. ./python/example.py
-        
+    - name: two programs at once
+      # On one motor of each kind of connection that the runner has: two programs read
+      # its status for 3 s and a third asks its text api meanwhile. Every one gets its
+      # answers, and no status comes twice. The boards have the firmware that
+      # obot-controller's CI left on them; a uart motor was one program's before.
+      run: |
+        cd artifacts
+        share() {
+            echo "== $*"
+            ./bin/motor_util "$@" | grep "1 connected motor"
+            timeout --preserve-status -s INT 3 ./bin/motor_util "$@" --no-list read --csv --frequency 100 > share1.csv &
+            p1=$!
+            timeout --preserve-status -s INT 3 ./bin/motor_util "$@" --no-list read --csv --frequency 100 > share2.csv &
+            p2=$!
+            sleep 1
+            ./bin/motor_util "$@" --no-list --set-api messages_version | tail -n1 | grep .
+            wait $p1
+            wait $p2
+            for f in share1.csv share2.csv; do
+                statuses=$(grep -c '^[0-9]' $f)
+                twice=$(awk -F, '/^[0-9]/ { if ($3 == last) n++; last = $3 } END { print n + 0 }' $f)
+                echo "$f: $statuses statuses, $twice of them twice"
+                [ $statuses -gt 150 ] && [ $twice -eq 0 ]
+            done
+        }
+        share -p 1-3.1
+        share -f can0:1
+        share -a /dev/ttyACM0 --uart-raw

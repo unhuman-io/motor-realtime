@@ -139,11 +139,14 @@ host's ipc namespace (`docker run --ipc=host`).
 `logind.conf`, yes unless set), also while a program of that user runs. A program whose 
 semaphore is gone makes it again.
 
-The text api has such a lock too, always, on every kind of connection but UDP and 
-UART: a request and its answer are one program's at a time.
+The text api has such a lock too, always, on every kind of connection: a request and 
+its answer are one program's at a time.
 - CAN and USB: a lock of its own, so a status read does not wait for a text request.
 - Ethernet: one lock for a node's text api and its status. Its firmware does not always 
 answer a status request that comes together with a text request.
+- UDP and UART: one lock for everything that is asked of a motor, which answers one 
+request at a time. Programs share a UART motor by it: each reads the port only for its 
+own exchange. (One program at a time could open a UART motor before.)
 
 `motor_util --lock` (`MotorManager::lock()`) keeps a motor to one program for commands, 
 as long as that program runs: the commands of another are not sent, and it says which 
