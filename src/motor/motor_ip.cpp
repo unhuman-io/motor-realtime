@@ -93,6 +93,7 @@ void MotorIP::open() {
     freeaddrinfo(result);
 
     communication_lock_ = std::make_unique<LockFile>(addrstr_ + ":" + port_);
+    set_exclusive_lock(addrstr_ + ":" + port_);
     //flush();
 }
 
@@ -265,7 +266,9 @@ ssize_t MotorIP::read() {
 }
 
 ssize_t MotorIP::write() {
-    //std::cout << "write " << std::endl;
+    if (!write_allowed()) {
+        return -1;
+    }
     return realtime_communication_.write((char*)&command_, sizeof(command_), cmd_status_req_);
 }
 

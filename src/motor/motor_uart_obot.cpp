@@ -57,6 +57,7 @@ MotorUARTObot::MotorUARTObot(std::string dev_path, uint32_t baud_rate) {
                              });
 
     // only one item can access uart devices due to protocol
+    set_exclusive_lock(dev_path_);
     result = lock();
     if (result < 0) {
         throw RuntimeException("Error locking: " + dev_path_ + " error " + std::to_string(errno) + ": " + strerror(errno));

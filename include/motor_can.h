@@ -15,7 +15,6 @@ class MotorCAN : public Motor {
     void open();
     virtual ssize_t read() override;
     virtual ssize_t write() override;
-    virtual int lock() override;
     virtual ssize_t aread() override {
         send_read_request_ = false;
         return 0;
@@ -66,7 +65,6 @@ class MotorCAN : public Motor {
     static uint32_t timeout_ms_;
     static bool lock_requests_;
     std::unique_ptr<NamedLock> status_lock_;
-    std::unique_ptr<NamedLock> exclusive_lock_;
     bool send_read_request_ = true;
 };
 

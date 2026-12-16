@@ -102,10 +102,11 @@ class TextFile {
     // The count, or 0 or negative without a packet. continued: a later packet of a long answer.
     virtual ssize_t read_packet(char* /* data */, unsigned int /* length */, unsigned int /* more_timeout_ms */, bool /* continued */) { return 0; }
     // An exchange takes exchange_lock_, if the transport has set one, and then flush()es
-    // what other programs left. (Transports that are not there yet have their own.)
+    // what other programs left, unless flush_after_lock_ is false. (udp has its own.)
     virtual void lock_exchange();
     virtual void unlock_exchange();
     NamedLock* exchange_lock_ = nullptr;
+    bool flush_after_lock_ = true;
 
     // The motor's answer, its control packets followed (APIControlPacket). -EINVAL if it
     // does not fit in length or a packet is missing.
@@ -117,9 +118,6 @@ class TextFile {
     virtual unsigned int max_packet_size() const { return MAX_CAN_DATA_SIZE; }
     // false: read_response() is one read_packet()
     bool control_packets_ = true;
-    // lockf of a device file that is its own lock (usb). They throw.
-    static void lock_fd(int fd);
-    static void unlock_fd(int fd);
 
  private:
     ssize_t long_exchange(const char* data_out, unsigned int length_out, char* data_in, unsigned int length_in);
@@ -143,9 +141,12 @@ class SimulatedTextFile : public TextFile {
 
 class SysfsFile : public TextFile {
  public:
-    SysfsFile(std::string path) {
+    SysfsFile(std::string path) :
+        text_lock_("usb:" + path) {
         // the kernel driver handles them
         control_packets_ = false;
+        exchange_lock_ = &text_lock_;
+        flush_after_lock_ = false;
         path_ = path;
         fd_ = ::open(path_.c_str(), O_RDWR);
         if (fd_ < 0) {
@@ -166,9 +167,13 @@ class SysfsFile : public TextFile {
  protected:
     virtual ssize_t write_packet(const char* data, unsigned int length) override { return write(data, length); }
     virtual ssize_t read_packet(char* data, unsigned int length, unsigned int /* more_timeout_ms */, bool /* continued */) override { return read(data, length); }
-    virtual void lock_exchange() override { lock_fd(fd_); }
+    virtual void lock_exchange() override {
+        TextFile::lock_exchange();
+        ::lseek(fd_, 0, SEEK_SET);
+    }
     virtual void unlock_exchange() override {
-        unlock_fd(fd_);
+        ::lseek(fd_, 0, SEEK_SET);
+        TextFile::unlock_exchange();
         reopen_if_at_end();
     }
 
@@ -199,14 +204,18 @@ class SysfsFile : public TextFile {
     }
     std::string path_;
     int fd_;
+    NamedLock text_lock_;
 };
 
 class USBFile : public TextFile {
  public:
     // file fd should be opened already - it can only have one open reference
-    USBFile(int fd, uint8_t ep_num = 1) {
+    USBFile(int fd, uint8_t ep_num = 1) :
+        text_lock_(lock_name(fd)) {
         ep_num_ = ep_num;
         fd_ = fd;
+        exchange_lock_ = &text_lock_;
+        flush_after_lock_ = false;
     }
     virtual ~USBFile() override;
     // locked/blocked to one caller so that a read is a response to write
@@ -236,8 +245,6 @@ class USBFile : public TextFile {
         // retval is count received
         return retval;
     }
-    virtual void lock_exchange() override { lock_fd(fd_); }
-    virtual void unlock_exchange() override { unlock_fd(fd_); }
 
  private:
     ssize_t read(char* data, unsigned int length) override { return read_response(data, length); }
@@ -257,8 +264,15 @@ class USBFile : public TextFile {
         }
         return retval;
     }
+    // of the device that the descriptor is of
+    static std::string lock_name(int fd) {
+        struct stat st = {};
+        ::fstat(fd, &st);
+        return "usb:" + std::to_string(st.st_rdev);
+    }
     unsigned int ep_num_;
     int fd_;
+    NamedLock text_lock_;
 };
 
 class TextAPIItem {
@@ -360,36 +374,15 @@ class Motor : public MotorDescription {
     virtual ~Motor();
     virtual ssize_t read() { return ::read(fd_, &status_, sizeof(status_)); }
     virtual ssize_t write() {
-        if (!no_write_) {
-            return ::write(fd_, &command_, sizeof(command_));
-        } else {
-            std::cerr << "motor " + name() + " locked";
-            pid_t pid;
-            int err = get_lock_pid(fd_, &pid);
-            if (err == 0) {
-                std::cerr << " by process: " << pid;
-            }
-            std::cerr << ", not writeable" << std::endl;
-            ;
+        if (!write_allowed()) {
             return -1;
         }
+        return ::write(fd_, &command_, sizeof(command_));
     }
-    // 0 if this program now has the motor to itself for commands: write() of another
-    // program does nothing and says so. Reads and the text api are not kept from it.
-    virtual int lock() {
-        ::lseek(fd_, 0, SEEK_SET);
-        int err = lockf(fd_, F_TLOCK, 0);
-        if (err) {
-            std::cerr << "error locking " + name();
-            pid_t pid;
-            int err2 = get_lock_pid(fd_, &pid);
-            if (err2 == 0) {
-                std::cerr << ", already locked by process: " << pid;
-            }
-            std::cerr << std::endl;
-        }
-        return err;
-    }
+    // 0 if this program now has the motor to itself for commands, for as long as it
+    // runs: write() of another program does nothing and says so. Reads and the text
+    // api are not kept from it.
+    virtual int lock();
     virtual int set_nonblock() {
         nonblock_ = true;
         return fcntl(fd_, F_SETFL, fd_flags_ | O_NONBLOCK);
@@ -452,12 +445,13 @@ class Motor : public MotorDescription {
     bool read_description(bool all = true, bool messages_version_needed = false);
     int open() {
         fd_ = ::open(dev_path_.c_str(), O_RDWR);
-        if (lockf(fd_, F_TEST, 0)) {
-            no_write_ = true;
-        }
         fd_flags_ = fcntl(fd_, F_GETFL);
         return fd_;
     }
+    // The lock of lock(), by the name of the device: a transport sets it.
+    void set_exclusive_lock(const std::string& device);
+    // false, and a line on stderr the first time, while another program has that lock
+    bool write_allowed();
     // Close only a descriptor this Motor actually opened.
     //
     // fd_ defaults to -1 rather than 0 because a Motor whose transport does not use the
@@ -481,7 +475,8 @@ class Motor : public MotorDescription {
     int fd_ = -1;
     int fd_flags_;
     bool nonblock_ = false;
-    bool no_write_ = false;
+    bool write_refused_ = false;
+    std::unique_ptr<NamedLock> exclusive_lock_;
     bool cmd_status_req_ = false;
     bool identified_ = true;
     Status status_ = {};
@@ -620,16 +615,12 @@ class UserSpaceMotor : public Motor {
         udev_device_unref(dev);
         udev_unref(udev);
         open();
+        set_exclusive_lock(dev_path_);
         motor_txt_ = std::move(std::unique_ptr<USBFile>(new USBFile(fd_, 1)));
 
         read_description(false);
     }
     virtual ~UserSpaceMotor() override;
-    virtual int lock() override {
-        std::cerr << "Locking not supported on user space motor" << std::endl;
-        errno = 1;
-        return -1;
-    }
     virtual ssize_t read() override {
         int retval = -1;
         if (!aread_in_progress_) {
@@ -657,6 +648,9 @@ class UserSpaceMotor : public Motor {
         return retval;
     }
     virtual ssize_t write() override {
+        if (!write_allowed()) {
+            return -1;
+        }
         struct usbdevfs_urb transfer = {
             .type = USBDEVFS_URB_TYPE_BULK,
             .endpoint = static_cast<uint8_t>(ep_num_ | USB_DIR_OUT),

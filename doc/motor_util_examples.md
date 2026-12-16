@@ -139,12 +139,15 @@ host's ipc namespace (`docker run --ipc=host`).
 `logind.conf`, yes unless set), also while a program of that user runs. A program whose 
 semaphore is gone makes it again.
 
-The text api of a CAN node has such a lock of its own, always: a request and its answer 
-are one program's at a time, and a status read does not wait for it.
+The text api has such a lock too, always, on every kind of connection but UDP and 
+UART: a request and its answer are one program's at a time.
+- CAN and USB: a lock of its own, so a status read does not wait for a text request.
+- Ethernet: one lock for a node's text api and its status. Its firmware does not always 
+answer a status request that comes together with a text request.
 
-`motor_util --lock` (`MotorManager::lock()`) keeps a CAN node to one program for 
-commands, as long as that program runs: the commands of another are not sent, and it 
-says which program has the lock. Reads and the text api stay open to all.
+`motor_util --lock` (`MotorManager::lock()`) keeps a motor to one program for commands, 
+as long as that program runs: the commands of another are not sent, and it says which 
+program has the lock. Reads and the text api stay open to all.
 
 ### Commonly used read options
 - -s,--timestamp-in-seconds   Report motor timestamp as seconds since start and unwrap
