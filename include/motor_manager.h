@@ -38,6 +38,8 @@ class FrequencyLimiter {
 class MotorManager {
  public:
     static const std::map<const ModeDesired, const std::string> mode_map;
+    // the number, for a mode that is not in mode_map
+    static std::string mode_name(int mode);
 
     MotorManager(bool user_space_driver = false, Motor::MessagesCheck check_messages_version = Motor::MessagesCheck::MAJOR) :
         user_space_driver_(user_space_driver),
@@ -345,7 +347,7 @@ inline std::ostream& operator<<(std::ostream& os, const std::vector<Status>& sta
     }
     os << std::dec;
     for (auto s : status) {
-        os << MotorManager::mode_map.at(static_cast<ModeDesired>(s.flags.mode)) << " ";
+        os << MotorManager::mode_name(s.flags.mode) << " ";
         os << s.flags.error << ", ";
     }
     if (os.iword(reserved_print_index())) {
