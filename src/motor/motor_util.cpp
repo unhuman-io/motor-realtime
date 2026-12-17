@@ -8,7 +8,8 @@
 #include <thread>
 #include "rt_version.h"
 #include "CLI11.hpp"
-#include <filesystem>
+#include <algorithm>
+#include <dirent.h>
 #include <fstream>
 #include <queue>
 #include <random>
@@ -803,14 +804,17 @@ int _main(int argc, char** argv) {
         // interfaces of one kind (ARPHRD_ in if_arp.h), also those that are down
         const auto interfaces = [](const std::string& type, const std::string& end) {
             std::vector<std::string> names;
-            std::error_code error;
-            for (const auto& interface : std::filesystem::directory_iterator("/sys/class/net", error)) {
-                std::string interface_type;
-                std::ifstream(interface.path() / "type") >> interface_type;
-                if (interface_type == type) {
-                    names.push_back(interface.path().filename().string() + end);
+            if (DIR* directory = opendir("/sys/class/net")) {
+                while (const dirent* entry = readdir(directory)) {
+                    std::string interface_type;
+                    std::ifstream(std::string("/sys/class/net/") + entry->d_name + "/type") >> interface_type;
+                    if (interface_type == type) {
+                        names.push_back(entry->d_name + end);
+                    }
                 }
+                closedir(directory);
             }
+            std::sort(names.begin(), names.end());
             return names;
         };
         const auto json_file = [](const Line&) { return std::vector<std::string>{"@files json"}; };
