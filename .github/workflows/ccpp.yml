@@ -16,8 +16,9 @@ jobs:
       with:
         submodules: true    # .clang-format is the one of motor_messages
     - name: clang-format
-      # the version that .clang-format is written for. To format: the same without --dry-run --Werror, with -i
-      run: pipx run clang-format==23.1.5 --dry-run --Werror $(git ls-files '*.h' '*.hpp' '*.c' '*.cc' '*.cpp')
+      # the version that .clang-format is written for. To format: the same without --dry-run --Werror, with -i.
+      # Not 3rdparty: here it has only submodules, a copy of this repository may have their files in it.
+      run: pipx run clang-format==23.1.5 --dry-run --Werror $(git ls-files '*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':!3rdparty/')
 
   build:
     strategy:
