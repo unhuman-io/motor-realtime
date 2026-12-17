@@ -72,7 +72,7 @@ add_compile_options(-Werror)
 option(BUILD_SHARED_LIBS "Build libraries shared" ON)
 option(BUILD_PYTHON_API "build a python api module" OFF)
 option(BUILD_MOTOR_UTIL "build motor util command line program" ON)
-option(INSTALL_COMPLETION "install bash completion script" ON)
+option(INSTALL_COMPLETION "install the tab completion scripts (bash, zsh, fish)" ON)
 option(INSTALL_MOTOR_EMBEDDED "install motor embedded" ON)
 # For Linux before 4.10 (the Jetson Nano's L4T R32 is 4.9): there a sysfs file that was read
 # as empty stays at its end, so the text api goes silent after one empty reply. With this

@@ -23,7 +23,7 @@ For a subcommand, e.g. `set`
 ```console
 $ motor_util set -h
 ```
-Note that `bash` tab completion is available for all the motor_util commands. `motor_util`
+Note that tab completion (`bash`, `zsh`, `fish`) is available for all the motor_util commands. `motor_util`
 itself says what fits, from the options it parses with:
 ```console
 $ motor_util --complete set --mode po        # what tab offers for "motor_util set --mode po"
