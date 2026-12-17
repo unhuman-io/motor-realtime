@@ -8,6 +8,8 @@
 #include <thread>
 #include "rt_version.h"
 #include "CLI11.hpp"
+#include <filesystem>
+#include <fstream>
 #include <queue>
 #include <random>
 #include <signal.h>
@@ -17,6 +19,7 @@
 #include "motor_thread.h"
 #include "keyboard.h"
 #include "motor_util_fun.h"
+#include "motor_util_completion.h"
 #include <json.hpp>
 #include "protocol_parser.h"
 #include <atomic>
@@ -587,6 +590,7 @@ int _main(int argc, char** argv) {
     std::string json_mac_file = json_mac_file_default;
     bool no_print_unconnected = false;
     Command command = {};
+    Completion completion;
     std::vector<std::pair<std::string, ModeDesired>> mode_map;
     for (const std::pair<const ModeDesired, const std::string>& pair : MotorManager::mode_map) {
         mode_map.push_back({pair.second, pair.first});
@@ -615,7 +619,7 @@ int _main(int argc, char** argv) {
     app.set_help_all_flag("--help-all", "Expand all help options and subcommands");
     auto set = app.add_subcommand("set", "Send data to motor(s)");
     set->add_option("--host_time", command.host_timestamp, "Host time");
-    set->add_option("--mode", command.mode_desired, "Mode desired")->transform(CLI::CheckedTransformer(mode_map, CLI::ignore_case));
+    completion.choices(set->add_option("--mode", command.mode_desired, "Mode desired"), mode_map);
     set->add_option("--current", command.current_desired, "Current desired");
     set->add_option("--position", command.position_desired, "Position desired");
     set->add_option("--velocity", command.velocity_desired, "Velocity desired");
@@ -642,29 +646,29 @@ int _main(int argc, char** argv) {
     auto stepper_tuning_mode = set->add_subcommand("stepper_tuning", "Stepper tuning mode")->final_callback([&]() { command.mode_desired = ModeDesired::STEPPER_TUNING; });
     stepper_tuning_mode->add_option("--amplitude", command.stepper_tuning.amplitude, "Phase position tuning amplitude");
     stepper_tuning_mode->add_option("--frequency", command.stepper_tuning.frequency, "Phase tuning frequency hz, or hz/s for chirp, or low pass cutoff for random");
-    stepper_tuning_mode->add_option("--mode", command.stepper_tuning.mode, "Phase tuning mode")->transform(CLI::CheckedTransformer(tuning_mode_map, CLI::ignore_case));
+    completion.choices(stepper_tuning_mode->add_option("--mode", command.stepper_tuning.mode, "Phase tuning mode"), tuning_mode_map);
     stepper_tuning_mode->add_option("--kv", command.stepper_tuning.kv, "Motor kv (rad/s)");
-    stepper_tuning_mode->add_option("--stepper_mode", command.stepper_tuning.stepper_mode, "Current/voltage mode")->transform(CLI::CheckedTransformer(stepper_mode_map, CLI::ignore_case));
+    completion.choices(stepper_tuning_mode->add_option("--stepper_mode", command.stepper_tuning.stepper_mode, "Current/voltage mode"), stepper_mode_map);
     auto position_tuning_mode = set->add_subcommand("position_tuning", "Position tuning mode")->final_callback([&]() { command.mode_desired = ModeDesired::POSITION_TUNING; });
     position_tuning_mode->add_option("--amplitude", command.position_tuning.amplitude, "Position tuning amplitude");
     position_tuning_mode->add_option("--frequency", command.position_tuning.frequency, "Position tuning frequency hz, or hz/s for chirp, or low pass cutoff for random");
-    position_tuning_mode->add_option("--mode", command.position_tuning.mode, "Position tuning mode")->transform(CLI::CheckedTransformer(tuning_mode_map, CLI::ignore_case));
+    completion.choices(position_tuning_mode->add_option("--mode", command.position_tuning.mode, "Position tuning mode"), tuning_mode_map);
     position_tuning_mode->add_option("--bias", command.position_tuning.bias, "Position trajectory offset");
     auto current_tuning_mode = set->add_subcommand("current_tuning", "Current tuning mode")->final_callback([&]() { command.mode_desired = ModeDesired::CURRENT_TUNING; });
     current_tuning_mode->add_option("--amplitude", command.current_tuning.amplitude, "Current tuning amplitude");
     current_tuning_mode->add_option("--frequency", command.current_tuning.frequency, "Current tuning frequency hz, or hz/s for chirp, or low pass cutoff for random");
-    current_tuning_mode->add_option("--mode", command.current_tuning.mode, "Current tuning mode")->transform(CLI::CheckedTransformer(tuning_mode_map, CLI::ignore_case));
+    completion.choices(current_tuning_mode->add_option("--mode", command.current_tuning.mode, "Current tuning mode"), tuning_mode_map);
     current_tuning_mode->add_option("--bias", command.current_tuning.bias, "Current trajectory offset");
     auto stepper_velocity_mode = set->add_subcommand("stepper_velocity", "Stepper velocity mode")->final_callback([&]() { command.mode_desired = ModeDesired::STEPPER_VELOCITY; });
     stepper_velocity_mode->add_option("--voltage", command.stepper_velocity.voltage, "Phase voltage amplitude");
     stepper_velocity_mode->add_option("--velocity", command.stepper_velocity.velocity, "Phase velocity");
     stepper_velocity_mode->add_option("--current", command.stepper_velocity.current, "Current desired");
-    stepper_velocity_mode->add_option("--stepper_mode", command.stepper_velocity.stepper_mode, "Current/voltage mode")->transform(CLI::CheckedTransformer(stepper_mode_map, CLI::ignore_case));
+    completion.choices(stepper_velocity_mode->add_option("--stepper_mode", command.stepper_velocity.stepper_mode, "Current/voltage mode"), stepper_mode_map);
     auto tuning_mode = set->add_subcommand("tuning", "Tuning mode")->final_callback([&]() { command.mode_desired = ModeDesired::TUNING; });
     tuning_mode->add_option("--amplitude", command.tuning_command.amplitude, "Tuning amplitude");
     tuning_mode->add_option("--frequency", command.tuning_command.frequency, "Tuning frequency hz, or hz/s for chirp, or low pass cutoff for random");
-    tuning_mode->add_option("--tuning_mode", command.tuning_command.tuning_mode, "Tuning mode")->transform(CLI::CheckedTransformer(tuning_mode_map, CLI::ignore_case));
-    tuning_mode->add_option("--mode", command.tuning_command.mode, "Main Mode")->transform(CLI::CheckedTransformer(tuning_mode_options_map, CLI::ignore_case));
+    completion.choices(tuning_mode->add_option("--tuning_mode", command.tuning_command.tuning_mode, "Tuning mode"), tuning_mode_map);
+    completion.choices(tuning_mode->add_option("--mode", command.tuning_command.mode, "Main Mode"), tuning_mode_options_map);
     tuning_mode->add_option("--bias", command.tuning_command.bias, "Trajectory offset");
     auto voltage_mode = set->add_subcommand("voltage", "Voltage mode")->final_callback([&]() { command.mode_desired = ModeDesired::VOLTAGE; });
     voltage_mode->add_option("--voltage", command.voltage.voltage_desired, "Vq voltage desired");
@@ -683,8 +687,8 @@ int _main(int argc, char** argv) {
         "is noise with a flat spectrum in --band and nothing outside it, that stays "
         "within the amplitude and repeats after 10 s or more. It fades in over half a second.");
     trajectory->add_option("--frequency", trajectory_opts.frequency_hz, "Commands per second")->check(CLI::Range(0.1, 100000.))->capture_default_str();
-    auto trajectory_mode_option = trajectory->add_option("--mode", trajectory_mode, "Mode desired")->transform(CLI::CheckedTransformer(mode_map, CLI::ignore_case))->default_str("position");
-    trajectory->add_option("--wave", trajectory_opts.wave, "Trajectory shape")->transform(CLI::CheckedTransformer(trajectory_wave_map, CLI::ignore_case))->default_str("sine");
+    auto trajectory_mode_option = completion.choices(trajectory->add_option("--mode", trajectory_mode, "Mode desired"), mode_map)->default_str("position");
+    completion.choices(trajectory->add_option("--wave", trajectory_opts.wave, "Trajectory shape"), trajectory_wave_map)->default_str("sine");
     trajectory->add_option("--amplitude", trajectory_opts.amplitude, "Amplitude (rad), for random the largest position")->required();
     trajectory->add_option("--wave-frequency", trajectory_opts.wave_frequency_hz, "Frequency of the wave in hz, or hz/s for chirp")->check(CLI::NonNegativeNumber)->capture_default_str();
     trajectory->add_option("--band", trajectory_opts.band_hz, "Frequency range of the random wave in hz")->type_name("LOW HIGH")->expected(2)->capture_default_str();
@@ -703,7 +707,7 @@ int _main(int argc, char** argv) {
     read_option->add_option("--frequency", read_opts.frequency_hz, "Read frequency in Hz");
     std::vector<std::pair<std::string, RealtimeThread::Scheduler>> scheduler_map{
         {"fifo", RealtimeThread::FIFO}, {"deadline", RealtimeThread::DEADLINE}, {"normal", RealtimeThread::NORMAL}};
-    read_option->add_option("--scheduler", read_opts.scheduler, "Scheduling of the reading thread: SCHED_FIFO, SCHED_DEADLINE, or as any other thread")->transform(CLI::CheckedTransformer(scheduler_map, CLI::ignore_case))->default_str("fifo");
+    completion.choices(read_option->add_option("--scheduler", read_opts.scheduler, "Scheduling of the reading thread: SCHED_FIFO, SCHED_DEADLINE, or as any other thread"), scheduler_map)->default_str("fifo");
     read_option->add_option("--cpu", read_opts.cpu, "Run the reading thread on this cpu only, not with deadline");
     read_option->add_option("--deadline-runtime", read_opts.deadline_runtime, "With deadline, the part of a period that the reading thread may run; less for a cpuset of few or slow cpus")->check(CLI::Range(.01, 1.))->capture_default_str();
     read_option->add_flag("--statistics", read_opts.statistics, "Print statistics rather than values");
@@ -722,7 +726,7 @@ int _main(int argc, char** argv) {
     auto timestamp_frequency_option = read_option->add_option("--timestamp-frequency", read_opts.timestamp_frequency_hz, "Override timestamp frequency in hz");
     auto bits_option = read_option->add_option("--bits", read_opts.bits, "Process noise and display bits, ±3σ window 100 [experimental]")->type_name("NUM_SAMPLES RANGE")->expected(0, 2)->capture_default_str();
     app.add_flag("-l,--list", verbose_list, "Verbose list connected motors");
-    auto check_messages_version_option = app.add_flag("-c,--check-messages-version", check_messages_version, "Check motor messages version")->type_name("TYPE")->transform(CLI::CheckedTransformer(messages_check_map, CLI::ignore_case))->expected(0, 1)->default_str("major");
+    auto check_messages_version_option = completion.choices(app.add_flag("-c,--check-messages-version", check_messages_version, "Check motor messages version")->type_name("TYPE"), messages_check_map)->expected(0, 1)->default_str("major");
     app.add_flag("--no-list", no_list, "Do not list connected motors. Motors given by address (--can INTERFACE:ID, --eth-l2 INTERFACE-MAC, --ips IP) are then not asked for their name and versions, and their messages version is not checked unless -c is given");
     app.add_flag("-v,--version", version, "Print version information");
     app.add_flag("--list-names-only", list_names, "Print only connected motor names");
@@ -774,6 +778,83 @@ int _main(int argc, char** argv) {
     app.add_flag("--no-can-lock", no_can_lock, "Don't wait for other programs that ask the same CAN node: saves a read a few system calls, and two programs on one node can then take it off the bus")->needs(can_option);
     app.add_flag("--print-raw-packet", print_raw_packet, "Print raw packet only. Doesn't connect to motors");
     app.add_flag("--parse-raw-packet", parse_raw_packet, "Parse raw packet only from stdin. Doesn't connect to motors")->needs(ip_option);
+    if (argc > 1 && (std::string(argv[1]) == "--complete" || std::string(argv[1]) == "--complete-value")) {
+        using Line = Completion::Line;
+        const auto motors_text = [](std::string (Motor::*text)() const) {
+            return [text](const Line&) {
+                std::vector<std::string> texts;
+                for (const auto& motor : MotorManager().get_connected_motors()) {
+                    texts.push_back((motor.get()->*text)());
+                }
+                return texts;
+            };
+        };
+        const auto json_keys = [](const std::string& file) {
+            std::vector<std::string> keys;
+            try {
+                const auto json = nlohmann::ordered_json::parse(std::ifstream(file));
+                for (const auto& item : json.items()) {
+                    keys.push_back(item.key());
+                }
+            } catch (const std::exception&) {
+            }
+            return keys;
+        };
+        // interfaces of one kind (ARPHRD_ in if_arp.h), also those that are down
+        const auto interfaces = [](const std::string& type, const std::string& end) {
+            std::vector<std::string> names;
+            std::error_code error;
+            for (const auto& interface : std::filesystem::directory_iterator("/sys/class/net", error)) {
+                std::string interface_type;
+                std::ifstream(interface.path() / "type") >> interface_type;
+                if (interface_type == type) {
+                    names.push_back(interface.path().filename().string() + end);
+                }
+            }
+            return names;
+        };
+        const auto json_file = [](const Line&) { return std::vector<std::string>{"@files json"}; };
+        CLI::Option* json_ip_option = app.get_option("--json-ip-file");
+        CLI::Option* json_mac_option = app.get_option("--json-mac-file");
+        // the api names are those of the motor that the line selects: the shell runs
+        // motor_util for them, once for a command line
+        const std::vector<const CLI::Option*> motor_options{
+            name_option, app.get_option("--paths"), app.get_option("--devpaths"), app.get_option("--serial_numbers"),
+            eth_l2_option, json_mac_option, ip_option, json_ip_option, uart_paths_option, app.get_option("--uart-raw"),
+            can_option, app.get_option("--user-space"), app.get_option("--allow-simulated")};
+        const auto api_names = [&](const Line& line) {
+            std::string run = "@run";
+            for (const auto& given : line.given) {
+                if (std::find(motor_options.begin(), motor_options.end(), given.first) != motor_options.end()) {
+                    run += "\t--" + given.first->get_lnames().front();
+                    for (const std::string& value : given.second) {
+                        run += "\t" + value;
+                    }
+                }
+            }
+            return std::vector<std::string>{run + "\t--no-list\t--list-api"};
+        };
+        completion.values[name_option] = motors_text(&Motor::name);
+        completion.values[app.get_option("--paths")] = motors_text(&Motor::base_path);
+        completion.values[app.get_option("--devpaths")] = motors_text(&Motor::dev_path);
+        completion.values[app.get_option("--serial_numbers")] = motors_text(&Motor::serial_number);
+        completion.values[json_ip_option] = json_file;
+        completion.values[json_mac_option] = json_file;
+        completion.values[ip_option] = [&](const Line& line) { return json_keys(line.value(json_ip_option, json_ip_file)); };
+        completion.lists["eth-interfaces"] = [&] { return interfaces("1", "-"); };
+        completion.lists["can-interfaces"] = [&] { return interfaces("280", ":"); };
+        completion.values[eth_l2_option] = [&](const Line& line) {
+            std::vector<std::string> offers = interfaces("1", "-");
+            const std::vector<std::string> names = json_keys(line.value(json_mac_option, json_mac_file));
+            offers.insert(offers.end(), names.begin(), names.end());
+            return offers;
+        };
+        completion.values[can_option] = [&](const Line&) { return interfaces("280", ":"); };
+        completion.values[time_sync->get_option("--interface")] = [&](const Line&) { return interfaces("280", ""); };
+        completion.values[set_api] = api_names;
+        completion.values[text_read] = api_names;
+        return completion.run(app, std::string(argv[1]) == "--complete-value", std::vector<std::string>(argv + 2, argv + argc));
+    }
     CLI11_PARSE(app, argc, argv);
 
     signal(SIGINT, [](int /* signum */) { signal_exit = true; });
