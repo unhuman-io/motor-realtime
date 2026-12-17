@@ -1,4 +1,4 @@
-"""The version of the Python package: the 0.18.N that the CMake build gives the packages.
+"""The version of the Python package: the MAJOR.MINOR.N that the CMake build gives the packages.
 
 pyproject.toml names this as the provider of the version. N is the number of commits since
 the tag of the minor version, so it needs the git history. Without it (a source archive, a
