@@ -20,6 +20,7 @@
 #include <json.hpp>
 #include "protocol_parser.h"
 #include <atomic>
+#include <cstddef>
 #include <string_view>
 #include "terminal.h"
 #include <cxxabi.h>
@@ -628,6 +629,8 @@ int _main(int argc, char** argv) {
     current_command_mode->add_option("--id", command.current.id, "D axis current (A peak)");
     auto motor_torque_mode = set->add_subcommand("motor_torque", "Motor torque control mode")->final_callback([&]() { command.mode_desired = ModeDesired::MOTOR_TORQUE; })->fallthrough();
     motor_torque_mode->add_option("--motor_torque", command.motor_torque.motor_torque, "Motor torque (Nm)");
+    // set --mode motor_torque --torque sets the same field
+    static_assert(offsetof(Command, torque_desired) == offsetof(Command, motor_torque.motor_torque), "--torque is not the motor torque");
     auto state_mode = set->add_subcommand("state", "State control mode")->final_callback([&]() { command.mode_desired = ModeDesired::STATE; })->fallthrough();
     state_mode->add_option("--kp", command.state.kp, "Position error gain");
     state_mode->add_option("--kd", command.state.kd, "Velocity error gain");
@@ -1239,7 +1242,7 @@ int _main(int argc, char** argv) {
             } else {
                 std::cout << trajectory_opts.wave_frequency_hz << (trajectory_opts.wave == TuningMode::CHIRP ? " hz/s" : " hz");
             }
-            std::cout << ", mode " << MotorManager::mode_map.at(static_cast<ModeDesired>(command.mode_desired))
+            std::cout << ", mode " << MotorManager::mode_name(command.mode_desired)
                       << ", commands at " << trajectory_opts.frequency_hz << " hz, about position:";
             for (int i = 0; i < motors.size(); i++) {
                 std::cout << " " << trajectory_opts.bias + offsets[i];
