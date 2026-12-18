@@ -296,6 +296,34 @@ jobs:
             gh release delete-asset "${{ github.ref_name }}" "$asset" --repo "${{ github.repository }}" --yes
           fi
         done
+    - name: publish to the release develop-latest or main-latest
+      # The same files again, in a release whose tag has another name than the branch and
+      # does not move. A tag named as the branch makes "develop" ambiguous in a clone,
+      # and one that moves is refused by git fetch --tags in each clone that has it.
+      # The releases "develop" and "main" above go away when nothing reads them any more.
+      if: steps.newest.outputs.newest == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        BRANCH: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+      run: |
+        release=$BRANCH-latest
+        version=$(ls wheels | head -1 | cut -d- -f2)
+        notes="The newest build of the branch $BRANCH: version $version, commit $SHA.
+        The tag of this release stays where it is, so the source archives here are not of this build."
+        if ! gh release view "$release" > /dev/null 2>&1; then
+          gh release create "$release" --target "$SHA" --title "$release" --notes "$notes" --latest=false
+        fi
+        gh release upload "$release" --clobber packages/* artifacts_*.tgz wheels/*.whl
+        gh release edit "$release" --notes "$notes"
+        gh release view "$release" --json assets --jq '.assets[].name | select(endswith(".whl"))' |
+        while read -r asset; do
+          if [ ! -e "wheels/$asset" ]; then
+            echo "removing $asset"
+            gh release delete-asset "$release" "$asset" --yes
+          fi
+        done
 
   test:
     timeout-minutes: 10
