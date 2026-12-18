@@ -83,7 +83,7 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_connected_motors(bool conn
             }
         } catch (RuntimeException& e) {
             // There is a runtime_error if the motor is disconnected during this function
-            std::cout << "get_connected_motors error: " << e.what() << std::endl;
+            std::cerr << "get_connected_motors error: " << e.what() << std::endl;
         }
     }
     if (connect) {

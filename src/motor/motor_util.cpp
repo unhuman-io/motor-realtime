@@ -781,10 +781,12 @@ int _main(int argc, char** argv) {
     app.add_flag("--parse-raw-packet", parse_raw_packet, "Parse raw packet only from stdin. Doesn't connect to motors")->needs(ip_option);
     if (argc > 1 && (std::string(argv[1]) == "--complete" || std::string(argv[1]) == "--complete-value")) {
         using Line = Completion::Line;
-        const auto motors_text = [](std::string (Motor::*text)() const) {
-            return [text](const Line&) {
+        const CLI::Option* user_space_option = app.get_option("--user-space");
+        const auto motors_text = [&](std::string (Motor::*text)() const) {
+            return [text, user_space_option](const Line& line) {
                 std::vector<std::string> texts;
-                for (const auto& motor : MotorManager().get_connected_motors()) {
+                // not connected: a motor with another messages version is listed too
+                for (const auto& motor : MotorManager(line.has(user_space_option)).get_connected_motors(false)) {
                     texts.push_back((motor.get()->*text)());
                 }
                 return texts;
@@ -825,7 +827,7 @@ int _main(int argc, char** argv) {
         const std::vector<const CLI::Option*> motor_options{
             name_option, app.get_option("--paths"), app.get_option("--devpaths"), app.get_option("--serial_numbers"),
             eth_l2_option, json_mac_option, ip_option, json_ip_option, uart_paths_option, app.get_option("--uart-raw"),
-            can_option, app.get_option("--user-space"), app.get_option("--allow-simulated")};
+            can_option, user_space_option, app.get_option("--allow-simulated"), check_messages_version_option};
         const auto api_names = [&](const Line& line) {
             std::string run = "@run";
             for (const auto& given : line.given) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "CLI11.hpp"
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -28,6 +29,9 @@ struct Completion {
             }
             return otherwise;
         }
+        bool has(const CLI::Option* option) const {
+            return std::any_of(given.begin(), given.end(), [&](const auto& g) { return g.first == option; });
+        }
     };
 
     // lists by name, for --complete-value
@@ -48,6 +52,9 @@ struct Completion {
         };
         return option;
     }
+    // the map is kept by reference
+    template <class T>
+    CLI::Option* choices(CLI::Option*, std::vector<std::pair<std::string, T>>&&) = delete;
 
     int run(CLI::App& app, bool value_of_option, std::vector<std::string> words) const {
         std::vector<std::string> offers;
@@ -73,7 +80,7 @@ struct Completion {
         }
         std::set<std::string> printed;
         for (const std::string& offer : offers) {
-            if ((offer[0] == '@' || offer.compare(0, typed.size(), typed) == 0) && printed.insert(offer).second) {
+            if (!offer.empty() && (offer[0] == '@' || offer.compare(0, typed.size(), typed) == 0) && printed.insert(offer).second) {
                 std::cout << offer << '\n';
             }
         }
@@ -119,7 +126,7 @@ struct Completion {
                 const size_t equals = word.find('=');
                 if (equals != std::string::npos) {
                     line.given.back().second.push_back(word.substr(equals + 1));
-                    option = nullptr;
+                    taken = 1;
                 }
             } else if (wants_value() && (taken < option->get_items_expected_min() || find_subcommand(word) == nullptr)) {
                 taken++;

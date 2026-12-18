@@ -16,9 +16,9 @@ function __motor_util_complete
                     set -g __motor_util_run_output ($program $args 2>/dev/null | string split -n ' ')
                     test -n "$__motor_util_run_output"; and set -g __motor_util_run_key $key
                 end
-                printf '%s\n' $__motor_util_run_output
+                string join \n -- $__motor_util_run_output
             case '*'
-                echo $offer
+                printf '%s\n' $offer
         end
     end
 end

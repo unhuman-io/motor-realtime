@@ -26,6 +26,7 @@ check "@files json " --complete -j ""
 check "my_motor " --complete --json-mac-file "$json" -e my
 check "other " --complete -j "$json" --ips my_motor o
 check "@run,--names,a,b,--allow-simulated,--no-list,--list-api " --complete -n a b --allow-simulated --set-api ""
+check "@run,--names,a,--check-messages-version,none,--no-list,--list-api " --complete -n a -c none --set-api=x y zz
 check "major minor " --complete-value -c m
 check "" --complete-value nosuch ""
 

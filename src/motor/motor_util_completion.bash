@@ -41,14 +41,14 @@ _motor_util_offers() {
             *) COMPREPLY+=("$offer") ;;
         esac
     done
+    # can0: and eth0- go on
+    if [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *[-:] ]]; then
+        compopt -o nospace
+    fi
     # bash replaces only what is after the last : of the typed word
     if [[ $typed == *:* && $COMP_WORDBREAKS == *:* ]]; then
         local start=${typed%"${typed##*:}"}
         COMPREPLY=("${COMPREPLY[@]#"$start"}")
-    fi
-    # can0: and eth0- go on
-    if [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *[-:] ]]; then
-        compopt -o nospace
     fi
 }
 
