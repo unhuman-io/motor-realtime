@@ -52,7 +52,7 @@ Ubuntu 18.04 on a Jetson Nano) and adds them to the
 [release of the branch](https://github.com/unhuman-io/motor-realtime/releases), from where
 they install without a compiler (`--no-index`: from there only, the package is not on PyPI):
 ```console
-$ pip install --no-index motor-realtime --find-links https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop
+$ pip install --no-index motor-realtime --find-links https://github.com/unhuman-io/motor-realtime/releases/expanded_assets/develop-latest
 ```
 The wheels use the host's libudev. They are built without `SYSFS_REOPEN_AFTER_EMPTY_READ`,
 which the text api over USB needs on Linux before 4.10.
