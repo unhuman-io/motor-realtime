@@ -23,7 +23,16 @@ For a subcommand, e.g. `set`
 ```console
 $ motor_util set -h
 ```
-Note that `bash` tab completion is available for all the motor_util commands
+Note that tab completion (`bash`, `zsh`, `fish`) is available for all the motor_util commands. `motor_util`
+itself says what fits, from the options it parses with:
+```console
+$ motor_util --complete set --mode po        # what tab offers for "motor_util set --mode po"
+position
+position_tuning
+$ motor_util --complete-value eth-interfaces # one list only, for the completion of other programs
+enp3s0-
+```
+`--complete-value` takes an option of `motor_util` (`-e`, `--names`) or `eth-interfaces` or `can-interfaces`.
 
 ## Listing devices
 ```console

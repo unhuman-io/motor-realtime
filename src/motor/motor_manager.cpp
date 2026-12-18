@@ -83,7 +83,7 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_connected_motors(bool conn
             }
         } catch (RuntimeException& e) {
             // There is a runtime_error if the motor is disconnected during this function
-            std::cout << "get_connected_motors error: " << e.what() << std::endl;
+            std::cerr << "get_connected_motors error: " << e.what() << std::endl;
         }
     }
     if (connect) {
@@ -105,7 +105,7 @@ std::vector<std::shared_ptr<Motor>> MotorManager::get_motors_by_name_function(st
                 throw RuntimeException("Found too many motors matching: " + names[i]);
             }
             if (allow_simulated) {
-                std::cout << "Warning: found no motors matching \"" << names[i] << "\", using simulated motor" << std::endl;
+                std::cerr << "Warning: found no motors matching \"" << names[i] << "\", using simulated motor" << std::endl;
                 m[i] = std::make_shared<SimulatedMotor>(names[i]);
             } else {
                 throw RuntimeException("Found no motors matching: " + names[i]);

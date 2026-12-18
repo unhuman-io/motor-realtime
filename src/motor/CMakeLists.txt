@@ -67,6 +67,8 @@ target_link_libraries(motor_data_echo rt pthread)
 # can't seem to use ${CMAKE_INSTALL_SYSCONFDIR} below instead of /etc with cpack
 if(INSTALL_COMPLETION)
     install(FILES motor_util_completion.bash DESTINATION /etc/bash_completion.d)
+    install(FILES motor_util_completion.zsh DESTINATION /usr/share/zsh/vendor-completions RENAME _motor_util)
+    install(FILES motor_util_completion.fish DESTINATION /usr/share/fish/vendor_completions.d RENAME motor_util.fish)
 endif()
 
 # a more minimal library
