@@ -231,12 +231,8 @@ jobs:
 
 
   release:
-    # The packages and programs of a push to develop or main go to the release of that
-    # name. One job, after all the builds: each build job used to publish its own files,
-    # and two of them moving the tag of the release at the same moment failed one of them
-    # ("Reference cannot be updated"), in a run whose builds were all good.
-    # On an x86 runner: the releaser action is a container that exists for amd64 only, so
-    # the jobs on the arm64 runner could not publish their own in any case.
+    # The packages and programs of a push to develop or main go to the release
+    # develop-latest or main-latest. One job, after all the builds.
     if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
     needs: merge_artifacts
     runs-on: ubuntu-latest
@@ -271,36 +267,12 @@ jobs:
         path: wheels
     - run: ls -l packages artifacts_*.tgz wheels
       if: steps.newest.outputs.newest == 'true'
-    - uses: pyTooling/Actions/releaser@v6.7.0
-      if: steps.newest.outputs.newest == 'true'
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        files: |
-          ./packages/*
-          ./artifacts_*.tgz
-          ./wheels/*.whl
-        tag: ${{ github.ref_name }}
-    - name: remove the wheels of earlier versions from the release
-      # The releaser replaces a file of the same name, which the packages have from one
-      # push to the next. A wheel has its version in its name, so each push would add
-      # ten more, up to the 1000 files that a release can hold, and pip takes the highest
-      # version it finds there. After the new ones are up: there is no time without wheels.
-      if: steps.newest.outputs.newest == 'true'
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name | select(endswith(".whl"))' |
-        while read -r asset; do
-          if [ ! -e "wheels/$asset" ]; then
-            echo "removing $asset"
-            gh release delete-asset "${{ github.ref_name }}" "$asset" --repo "${{ github.repository }}" --yes
-          fi
-        done
     - name: publish to the release develop-latest or main-latest
-      # The same files again, in a release whose tag has another name than the branch and
-      # does not move. A tag named as the branch makes "develop" ambiguous in a clone,
-      # and one that moves is refused by git fetch --tags in each clone that has it.
-      # The releases "develop" and "main" above go away when nothing reads them any more.
+      # The tag of the release has another name than the branch and does not move. A tag
+      # named as the branch makes "develop" ambiguous in a clone, and one that moves is
+      # refused by git fetch --tags in each clone that has it.
+      # Wheels of earlier versions are removed: a wheel has its version in its name, so
+      # each push would add ten more, and pip takes the highest version it finds there.
       if: steps.newest.outputs.newest == 'true'
       env:
         GH_TOKEN: ${{ github.token }}
